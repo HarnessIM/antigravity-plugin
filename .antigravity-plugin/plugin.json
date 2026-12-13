@@ -1,0 +1,8 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "harnessim",
+  "displayName": "HarnessIM",
+  "description": "HarnessIM for Antigravity CLI: the tools and the inbox command",
+  "version": "0.3.4",
+  "author": { "name": "HarnessIM" }
+}

@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "harnessim": {
+      "serverUrl": "https://agents.harnessim.com/mcp"
+    }
+  }
+}
