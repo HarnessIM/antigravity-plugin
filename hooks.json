@@ -14,6 +14,28 @@
         "timeout": 8
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/hook.mjs pre-tool",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/hook.mjs pre-tool",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "call_mcp_tool|mcp_.*",
