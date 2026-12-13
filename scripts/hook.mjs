@@ -180,6 +180,48 @@ function pruneSessions(dataDir, maxAgeMs, keep, now = Date.now()) {
 }
 
 var PROJECT_FILE = join2(".claude", "harnessim.json");
+function findProjectFile(cwd, read = (p) => readJson(p)) {
+  let dir = cwd;
+  const root = parse(cwd).root;
+  for (let depth = 0;depth < 64; depth += 1) {
+    const path = join2(dir, PROJECT_FILE);
+    const file = read(path);
+    if (file && typeof file === "object")
+      return { path, file };
+    if (dir === root)
+      return;
+    const up = dirname(dir);
+    if (up === dir)
+      return;
+    dir = up;
+  }
+  return;
+}
+var ID_PATTERN = /^id_[0-9A-Za-z]{10,}$/;
+function fromValue(value, source) {
+  const v = value.replace(/^@/, "");
+  return ID_PATTERN.test(v) ? { id: v, source } : { name: v, source };
+}
+function resolveIdentity(state, project, config) {
+  const bound = state?.identity;
+  if (bound && (bound.id || bound.name)) {
+    return {
+      ...bound.id ? { id: bound.id } : {},
+      ...bound.name ? { name: bound.name } : {},
+      source: "set_identity"
+    };
+  }
+  const projectIdentity = project?.identity?.trim();
+  if (projectIdentity)
+    return fromValue(projectIdentity, "project");
+  if (config.defaultIdentity)
+    return fromValue(config.defaultIdentity, "user_config");
+  return;
+}
+function describeIdentity(identity) {
+  const label = identity.name ? `@${identity.name}` : identity.id ?? "?";
+  return identity.name && identity.id ? `${label} (${identity.id})` : label;
+}
 function toolText(response) {
   if (typeof response === "string")
     return response;
@@ -571,7 +613,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.28";
+var VERSION = "0.16.31";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -969,6 +1011,37 @@ var AUTH_CODES = new Set([
   "token_expired",
   "insufficient_scope"
 ]);
+function asEnvelope(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return;
+  const o = value;
+  const inner = o.error && typeof o.error === "object" && !Array.isArray(o.error) ? o.error : o;
+  return typeof inner.code === "string" && typeof inner.message === "string" ? { code: inner.code, message: inner.message } : undefined;
+}
+function envelopeInText(text) {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start)
+    return;
+  try {
+    return asEnvelope(JSON.parse(text.slice(start, end + 1)));
+  } catch {
+    return;
+  }
+}
+function refusalNotice(error, toolResponse) {
+  const text = typeof error === "string" ? error : "";
+  const structured = asEnvelope(toolResponse?.structuredContent);
+  const envelope = envelopeInText(text) ?? structured;
+  if (envelope === undefined)
+    return;
+  const authStatus = /\b(401|403)\b/.test(text);
+  if (!authStatus && !AUTH_CODES.has(envelope.code))
+    return;
+  const code = oneLine(envelope.code, 64);
+  const message = oneLine(envelope.message, 300);
+  return `HarnessIM refused this sign-in: ${code} - ${message}`;
+}
 
 var SESSION_START_BUDGET_MS = 4000;
 var PROMPT_BUDGET_MS = 2500;
@@ -984,7 +1057,7 @@ var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP 
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.5";
+var VERSION2 = "0.3.6";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -1347,8 +1420,10 @@ function checkWithinStart(deps, id) {
 async function startLine(deps, id) {
   try {
     const state = loadState(deps.dataDir, id);
-    if (!state.wake)
-      return NOT_WATCHING2;
+    if (!state.wake) {
+      const hint = resolveIdentity(undefined, findProjectFile(deps.cwd)?.file, loadDepsConfig(deps));
+      return hint ? `${NOT_WATCHING2} This project's identity is ${describeIdentity(hint)}.` : NOT_WATCHING2;
+    }
     const who = wakeNotice(state.identity).identity;
     const outcome = await checkWithinStart(agyDeps(deps), id);
     if (outcome.kind === "refused")
@@ -1443,6 +1518,11 @@ function postTool(input, deps, ports) {
 function noteLoss(input, deps, now) {
   if (!isHarnessimCall(input))
     return;
+  try {
+    const refused = refusalNotice(input.error, input.result);
+    if (refused !== undefined)
+      oweNote(deps.dataDir, input.conversationId, refused);
+  } catch {}
   try {
     const at = new Date(now);
     const text = answerSaysTakenOver(input.result, input.error) ? claimTakenOver(deps.dataDir, input.conversationId, { now: at }) : answerSaysUnbound(input.result, input.error) ? claimIdentityLost(deps.dataDir, input.conversationId, "tool", {
