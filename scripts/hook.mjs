@@ -53,21 +53,28 @@ function busyWait(ms) {
   const shared = new Int32Array(new SharedArrayBuffer(4));
   Atomics.wait(shared, 0, 0, ms);
 }
-function withLock(dir, fn, now = Date.now) {
+var realLockFs = { mkdirSync, statSync, rmdirSync };
+function withLock(dir, fn, now = Date.now, fs = realLockFs) {
   mkdirSync(dir, { recursive: true });
   const lock = join(dir, "state.lock");
   const deadline = now() + LOCK_WAIT_MS;
   for (;; ) {
     try {
-      mkdirSync(lock);
+      fs.mkdirSync(lock);
       break;
-    } catch {
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        throw new Error("state lock busy");
+      }
       try {
-        if (now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
-          rmdirSync(lock);
+        if (now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
+          fs.rmdirSync(lock);
           continue;
         }
       } catch {
+        if (now() > deadline)
+          throw new Error("state lock busy");
+        busyWait(15);
         continue;
       }
       if (now() > deadline)
@@ -79,7 +86,7 @@ function withLock(dir, fn, now = Date.now) {
     return fn();
   } finally {
     try {
-      rmdirSync(lock);
+      fs.rmdirSync(lock);
     } catch {}
   }
 }
@@ -564,7 +571,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.27";
+var VERSION = "0.16.28";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -977,7 +984,7 @@ var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP 
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.4";
+var VERSION2 = "0.3.5";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
