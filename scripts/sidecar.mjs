@@ -1031,7 +1031,7 @@ function abortableSleep(ms, signal) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.17";
+var VERSION2 = "0.3.18";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -1332,7 +1332,11 @@ var OWN_TAIL_MIN = 8;
 var RULE = /^─{10,}$/;
 var CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 var PANE_ID = /^%\d+$/;
-var DIALOG_MARKERS = ["Requesting permission for:", "Run this command?"];
+var DIALOG_MARKERS = [
+  "Requesting permission for:",
+  "Run this command?",
+  "Accept this file edit?"
+];
 function parse2(text) {
   const lines = text.split(`
 `).map((line) => line.replace(/\s+$/, ""));

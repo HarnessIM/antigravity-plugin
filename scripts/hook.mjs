@@ -18,7 +18,7 @@ import {
   statSync as statSync3,
   unlinkSync
 } from "node:fs";
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 
 import { dirname, join as join2, parse } from "node:path";
 
@@ -1125,7 +1125,7 @@ function modelNotice(input) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.17";
+var VERSION2 = "0.3.18";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -1282,9 +1282,47 @@ function preToolUse(input, env) {
   }
 }
 
-import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { accessSync, constants, statSync as statSync2 } from "node:fs";
-import { basename, isAbsolute, join as join6 } from "node:path";
+import { spawn as spawn2 } from "node:child_process";
+import { randomBytes as randomBytes2, randomUUID as randomUUID3 } from "node:crypto";
+import { basename as basename2 } from "node:path";
+import { hostname } from "node:os";
+
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { basename, isAbsolute, join as join5, relative, resolve, sep } from "node:path";
+
+var COMMAND_TOOLS = new Set(["Bash", "PowerShell"]);
+
+var DEBUG_MAX_BYTES = 512 * 1024;
+var KEYS = new Set([
+  "event",
+  "session",
+  "agent",
+  "bound",
+  "reason",
+  "outcome",
+  "decision",
+  "tool",
+  "kind",
+  "source",
+  "has_tool",
+  "has_until",
+  "has_nonce",
+  "nonce_sha",
+  "command_len",
+  "told",
+  "answers",
+  "left_s",
+  "answer_wait_s",
+  "answer_wait_env_set",
+  "grace_s",
+  "grace_used_s",
+  "min_answer_s",
+  "budget_s",
+  "waited_s",
+  "status",
+  "request_sent",
+  "file"
+]);
 
 import {
   chmodSync as chmodSync2,
@@ -1330,6 +1368,130 @@ function rotate(path) {
   chmodSync2(path, 384);
 }
 
+var SUMMARY_MAX2 = 80;
+var CLEAR_BUDGET_MS = 800;
+var NOTICE_BUDGET_MS = 5000;
+var ANSWER_WAIT_S = 570;
+var DECISION_POLL_MS = 3000;
+var LOCAL_POLL_MS = 1000;
+var DECISION_BUDGET_MS = 5000;
+var MIN_ANSWER_S = 15;
+function callHash(toolInput) {
+  const canonical = (value) => Array.isArray(value) ? value.map(canonical) : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, inner]) => [key, canonical(inner)])) : value;
+  return createHash("sha256").update(JSON.stringify(canonical(toolInput) ?? null)).digest("hex").slice(0, 16);
+}
+function redact(text) {
+  return text.replace(/\b([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/g, "$1=…").replace(/(--?[A-Za-z0-9_-]*(?:token|secret|passw(?:or)?d|key|auth)[A-Za-z0-9_-]*)(\s+)(\S+)/gi, "$1$2…").replace(/\b((?:proxy-)?authorization|cookie|x-api-key)\s*:\s*[^'"\n]*/gi, "$1: …").replace(/\b(bearer|basic)\s+[^\s'"…]+/gi, "$1 …").replace(/\b(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/g, "$1…@").replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|glpat|xox[abpros]|hk|wt|hst|AKIA|ASIA|AIza|ya29|eyJ)[-_.A-Za-z0-9]{8,}/g, "…").replace(/[A-Fa-f0-9]{24,}/g, "…").replace(/(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}={0,2}/g, "…");
+}
+function clip(text, max = SUMMARY_MAX2) {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
+}
+var str = (value) => typeof value === "string" && value.trim() !== "" ? value : undefined;
+function summarize(toolName, toolInput) {
+  const tool = str(toolName);
+  if (tool === undefined)
+    return;
+  const detail = promptDetail(tool, toolInput);
+  return clip(detail === undefined ? tool : `${tool}: ${redact(detail)}`);
+}
+function promptDetail(tool, toolInput) {
+  const input = toolInput && typeof toolInput === "object" ? toolInput : {};
+  let detail;
+  if (tool === "Bash" || tool === "PowerShell") {
+    detail = str(input["command"]);
+  } else if (str(input["file_path"]) !== undefined || str(input["notebook_path"]) !== undefined) {
+    detail = str(input["file_path"]) ?? str(input["notebook_path"]);
+  } else if (str(input["url"]) !== undefined) {
+    try {
+      detail = new URL(String(input["url"])).host;
+    } catch {
+      detail = undefined;
+    }
+  }
+  return detail;
+}
+function writesOutside(toolInput, cwd) {
+  const input = toolInput && typeof toolInput === "object" ? toolInput : {};
+  const path = str(input["file_path"]) ?? str(input["notebook_path"]);
+  if (path === undefined)
+    return false;
+  const rel = relative(resolve(cwd), resolve(cwd, path));
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+function waitingUrl(deps, wakeUrl) {
+  const base = wakeUrl ?? `${loadDepsConfig(deps).baseUrl}/wake`;
+  return `${base.replace(/\/+$/, "")}/waiting`;
+}
+function waitingRequest(deps, wake, body) {
+  return {
+    url: waitingUrl(deps, wake.url),
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${wake.token}`,
+        "content-type": "application/json",
+        accept: "application/json",
+        "user-agent": `harnessim-claude-code-plugin/${VERSION}`,
+        [PLUGIN_HEADER]: VERSION
+      },
+      body: JSON.stringify(body)
+    }
+  };
+}
+function decisionUrl(deps, wakeUrl, request, nonce) {
+  const base = wakeUrl ?? `${loadDepsConfig(deps).baseUrl}/wake`;
+  return `${base.replace(/\/+$/, "")}/decision?request=${encodeURIComponent(request)}&nonce=${encodeURIComponent(nonce)}`;
+}
+var STATES = [
+  "pending",
+  "allow_once",
+  "allow_always",
+  "deny",
+  "answered",
+  "gone"
+];
+async function readDecision(deps, sessionId, request, nonce) {
+  const wake = loadState(deps.dataDir, sessionId).wake;
+  if (!wake || wake.dead)
+    return { state: "gone" };
+  const fetchImpl = deps.fetch ?? ((input, i) => fetch(input, i));
+  return withDeadline(DECISION_BUDGET_MS, undefined, async (signal) => {
+    const response = await fetchImpl(decisionUrl(deps, wake.url, request, nonce), {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${wake.token}`,
+        accept: "application/json",
+        "user-agent": `harnessim-claude-code-plugin/${VERSION}`,
+        [PLUGIN_HEADER]: VERSION
+      },
+      signal
+    });
+    if (response.status === 401)
+      return { state: "gone" };
+    if (!response.ok)
+      return;
+    const body = await response.json().catch(() => ({}));
+    if (typeof body.state !== "string" || !STATES.includes(body.state))
+      return;
+    return {
+      state: body.state,
+      ...body.rule === undefined ? {} : { rule: body.rule },
+      ...Array.isArray(body.choices) && body.choices.every((c) => typeof c === "string") ? { choices: body.choices } : {},
+      ...typeof body.comment === "string" ? { comment: body.comment } : {},
+      ...Array.isArray(body.attachments) ? { attachments: body.attachments } : {}
+    };
+  });
+}
+function answerWaitSeconds(deps) {
+  const raw = deps.env.HARNESSIM_ANSWER_WAIT_S;
+  if (raw === undefined || raw.trim() === "")
+    return ANSWER_WAIT_S;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= 590 ? value : ANSWER_WAIT_S;
+}
+var PLANNING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
 var EVENTS = {
   "session-start": "SessionStart",
   "pre-invocation": "PreInvocation",
@@ -1370,8 +1532,130 @@ function logHookRun(dataDir, entry, input, output, now = Date.now()) {
   } catch {}
 }
 
-import { join as join5 } from "node:path";
-import { randomUUID } from "node:crypto";
+var COMMAND_MARKER = "Requesting permission for:";
+var COMMAND_QUESTION = "Run this command?";
+var EDIT_MARKER = "Accept this file edit?";
+var MAX_COMMAND_ROWS = 40;
+var MAX_EDIT_LOOKBACK = 200;
+var OPTION_ROWS = 8;
+var MAX_TAIL_ROWS = 3;
+var PREFIX = /^'(?:[^']|'\\'')*'\s+'(?:[^']|'\\'')*sidecar-launch\.mjs'\s+;\s+/;
+var COMMAND_ONCE = /^>?\s*1\.\s+Yes, run command$/;
+var COMMAND_DENY = /^>?\s*4\.\s+No, cancel$/;
+var EDIT_ONCE = /^>?\s*1\.\s+Yes, accept this change$/;
+var EDIT_DENY = /^>?\s*2\.\s+No, reject this change$/;
+var PATH_LINE = /^(\S.*?)\s{2,}\+\d+ -\d+$/;
+var collapse = (text) => text.replace(/\s+/g, " ").trim();
+function stripSidecarPrefix(command) {
+  return collapse(command).replace(PREFIX, "");
+}
+var RULE_ROW = /^─{10,}$/;
+function endsScreen(lines, after) {
+  const tail = lines.slice(after + 1).map((r) => r.trim()).filter((r) => r !== "");
+  return tail.length <= MAX_TAIL_ROWS && !tail.some((r) => RULE_ROW.test(r));
+}
+function optionsAfter(lines, from, once, deny) {
+  const rows = lines.slice(from, from + OPTION_ROWS).map((r) => r.trim());
+  const onceAt = rows.findIndex((r) => once.test(r));
+  const denyAt = rows.findIndex((r) => deny.test(r));
+  if (onceAt === -1 || denyAt === -1)
+    return false;
+  return endsScreen(lines, from + Math.max(onceAt, denyAt));
+}
+function dividerAbove(lines, marker, word) {
+  for (let at = marker - 1;at >= 0; at -= 1) {
+    const row = (lines[at] ?? "").trim();
+    if (row === "")
+      continue;
+    return row.startsWith(word) && row.includes("─");
+  }
+  return false;
+}
+function lastIndex(lines, marker) {
+  for (let at = lines.length - 1;at >= 0; at -= 1)
+    if (lines[at]?.trim() === marker)
+      return at;
+  return -1;
+}
+function readCommand(lines, marker) {
+  if (!dividerAbove(lines, marker, "Command"))
+    return;
+  const rows = [];
+  let question = -1;
+  for (let at = marker + 1;at < lines.length && at <= marker + MAX_COMMAND_ROWS; at += 1) {
+    const row = lines[at] ?? "";
+    if (row.trim() === COMMAND_QUESTION) {
+      question = at;
+      break;
+    }
+    rows.push(row.replace(/^ {1,3}/, ""));
+  }
+  if (question === -1)
+    return;
+  if (!optionsAfter(lines, question + 1, COMMAND_ONCE, COMMAND_DENY))
+    return;
+  const raw = collapse(rows.join(" "));
+  if (raw === "")
+    return;
+  const detail = stripSidecarPrefix(raw);
+  if (detail === "")
+    return;
+  return {
+    kind: "command",
+    detail,
+    signature: `command:${raw.replace(/\s+/g, "")}`
+  };
+}
+function readEdit(lines, marker) {
+  if (!optionsAfter(lines, marker + 1, EDIT_ONCE, EDIT_DENY))
+    return;
+  let head = -1;
+  for (let at = marker - 1;at >= 0 && at >= marker - MAX_EDIT_LOOKBACK; at -= 1) {
+    if ((lines[at] ?? "").trim().startsWith("Pending edit")) {
+      head = at;
+      break;
+    }
+  }
+  if (head === -1)
+    return;
+  for (let at = head + 1;at < marker; at += 1) {
+    const row = (lines[at] ?? "").trim();
+    if (row === "")
+      continue;
+    const match = PATH_LINE.exec(row);
+    if (!match?.[1])
+      return;
+    return {
+      kind: "edit",
+      detail: match[1],
+      signature: `edit:${collapse(row)}`
+    };
+  }
+  return;
+}
+function parseScreenPrompt(text) {
+  const lines = text.split(`
+`).map((line) => line.replace(/\s+$/, ""));
+  const command = lastIndex(lines, COMMAND_MARKER);
+  const edit = lastIndex(lines, EDIT_MARKER);
+  if (command === -1 && edit === -1)
+    return;
+  return command > edit ? readCommand(lines, command) : readEdit(lines, edit);
+}
+function keyFor(prompt, answer) {
+  if (answer === "allow_once")
+    return "1";
+  return prompt.kind === "command" ? "4" : "2";
+}
+function sameOnScreen(prompt, text) {
+  return parseScreenPrompt(text)?.signature === prompt.signature;
+}
+function typedAnswer(state) {
+  return state === "allow_once" || state === "deny" ? state : undefined;
+}
+
+import { join as join6 } from "node:path";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import { spawn } from "node:child_process";
 var STALE_MS = 180000;
 function giveBackWake(dataDir, id, text) {
@@ -1427,7 +1711,7 @@ function oweNote(dataDir, id, line) {
   } catch {}
 }
 function runtimeFile(dataDir, id) {
-  return join5(sessionDir(dataDir, id), "watcher.json");
+  return join6(sessionDir(dataDir, id), "watcher.json");
 }
 function readRuntime(dataDir, id) {
   return readJson(runtimeFile(dataDir, id));
@@ -1480,7 +1764,7 @@ function startWatcher(options) {
         });
       return false;
     }
-    const nonce = randomUUID();
+    const nonce = randomUUID2();
     const pid = (options.spawnIt ?? spawnWatcher)(options.file, id, nonce, options.cwd, env);
     if (!pid)
       return false;
@@ -1499,11 +1783,11 @@ function startWatcher(options) {
   });
 }
 function adoptLegacyRecord(dataDir, id, now, remove) {
-  const record = join5(dataDir, `${id}.json`);
+  const record = join6(dataDir, `${id}.json`);
   const legacy = readJson(record);
   if (legacy === undefined)
     return false;
-  const watch = join5(dataDir, `${id}.watch.json`);
+  const watch = join6(dataDir, `${id}.watch.json`);
   const since = readJson(watch)?.since;
   const token = typeof legacy.token === "string" ? legacy.token : undefined;
   const valid = Boolean(token && /^wt_[A-Za-z0-9._-]+$/.test(token));
@@ -1548,7 +1832,11 @@ var OWN_TAIL_MIN = 8;
 var RULE = /^─{10,}$/;
 var CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 var PANE_ID = /^%\d+$/;
-var DIALOG_MARKERS = ["Requesting permission for:", "Run this command?"];
+var DIALOG_MARKERS = [
+  "Requesting permission for:",
+  "Run this command?",
+  "Accept this file edit?"
+];
 function parse2(text) {
   const lines = text.split(`
 `).map((line) => line.replace(/\s+$/, ""));
@@ -1998,21 +2286,253 @@ function realPorts(signal, beat) {
   };
 }
 
+var RELAY_POLL_MS = 1000;
+var RELAY_WINDOW_MS = 60000;
+var RELAY_TOOLS = new Set([
+  "run_command",
+  "edit_file",
+  "write_file"
+]);
+function isRelayTool(toolName) {
+  return RELAY_TOOLS.has(toolName);
+}
+function spawnRelay(file, id, agyPid, cwd, env) {
+  const child = spawn2(process.execPath, [file, id], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    cwd,
+    env: { ...process.env, ...env, HARNESSIM_AGY_PID: String(agyPid) }
+  });
+  child.on("error", () => {});
+  child.unref();
+  return child.pid;
+}
+function startRelay(options) {
+  const { dataDir, id, agyPid } = options;
+  try {
+    if (agyPid === undefined)
+      return false;
+    if (!loadState(dataDir, id).wake?.token)
+      return false;
+    let started = false;
+    changeRuntime(dataDir, id, (value) => {
+      if (value.relayNoPane === agyPid)
+        return;
+      value.relayAt = options.now;
+      const alive = options.alive ?? pidAlive;
+      if (value.relay && alive(value.relay.pid))
+        return;
+      const pid = (options.spawnIt ?? spawnRelay)(options.file, id, agyPid, options.cwd, options.env);
+      if (pid === undefined)
+        return;
+      value.relay = { pid, startedAt: options.now };
+      started = true;
+    });
+    return started;
+  } catch {
+    return false;
+  }
+}
+function endRelay(dataDir, id, now) {
+  try {
+    if (readRuntime(dataDir, id)?.relayAt === undefined)
+      return;
+    changeRuntime(dataDir, id, (value) => {
+      value.relayEnd = now;
+    });
+  } catch {}
+}
+function say(ports, prompt, act) {
+  try {
+    const kind = prompt?.kind ?? "none";
+    const length = prompt?.detail.length ?? 0;
+    ports.trace?.(`prompt=${kind} len=${length} act=${act}`);
+  } catch {}
+}
+async function capture(pane, ports) {
+  const shot = await ports.run("tmux", ["capture-pane", "-p", "-t", pane]);
+  return shot.ok ? shot.out : undefined;
+}
+async function post(deps, wake, body, budgetMs) {
+  const fetchImpl = deps.fetch ?? ((url, init) => fetch(url, init));
+  return withDeadline(budgetMs, undefined, async (signal) => {
+    const { url, init } = waitingRequest(deps, wake, body);
+    const response = await fetchImpl(url, { ...init, signal });
+    if (!response.ok)
+      return;
+    const answer = await response.json().catch(() => ({}));
+    return answer !== null && typeof answer === "object" ? answer : {};
+  });
+}
+async function pressAnswer(pane, ports, prompt, answer) {
+  const shot = await capture(pane, ports);
+  if (shot === undefined || !sameOnScreen(prompt, shot))
+    return "gone";
+  const sent = await keys(pane, ports, keyFor(prompt, answer));
+  return sent.ok ? "typed" : "gone";
+}
+function requestOf(deps, prompt, requestId, nonce, budgetS) {
+  const isCommand = prompt.kind === "command";
+  const tool = isCommand ? "Bash" : "Edit";
+  const input = isCommand ? { command: prompt.detail } : { file_path: prompt.detail };
+  const project = basename2(deps.cwd).slice(0, 100);
+  const host = hostname().slice(0, 100);
+  return {
+    summary: summarize(tool, input),
+    request: {
+      id: requestId,
+      nonce,
+      tool,
+      outside: isCommand ? false : writesOutside(input, deps.cwd),
+      answer_s: budgetS,
+      source: "permission",
+      call: callHash(input),
+      ...isCommand ? { command: clip(redact(prompt.detail), 2000) } : {},
+      ...host === "" ? {} : { host },
+      ...project === "" ? {} : { project }
+    }
+  };
+}
+async function relayPrompt(options, prompt) {
+  const { deps, id, ports, target } = options;
+  const wake = loadState(deps.dataDir, id).wake;
+  if (!wake || wake.dead)
+    return say(ports, prompt, "no_token");
+  const budgetS = answerWaitSeconds(deps);
+  if (budgetS < MIN_ANSWER_S)
+    return say(ports, prompt, "no_budget");
+  const budgetMs = budgetS * 1000;
+  const startedAt = ports.now();
+  const requestId = randomUUID3();
+  const nonce = randomBytes2(24).toString("base64url");
+  const { request, summary } = requestOf(deps, prompt, requestId, nonce, budgetS);
+  const wakeRef = { token: wake.token, ...wake.url ? { url: wake.url } : {} };
+  try {
+    const told = await post(deps, wakeRef, {
+      waiting: true,
+      kind: "permission",
+      ...summary === undefined ? {} : { summary },
+      request
+    }, NOTICE_BUDGET_MS);
+    if (told === undefined || told.answers !== true)
+      return say(ports, prompt, "not_told");
+    say(ports, prompt, "posted");
+    let waited = 0;
+    let sinceDecision = DECISION_POLL_MS;
+    while (waited < budgetMs && ports.now() < startedAt + budgetMs) {
+      if (ports.cancelled?.())
+        return say(ports, prompt, "cancelled");
+      const shot = await capture(target.pane, ports);
+      if (shot === undefined || !sameOnScreen(prompt, shot))
+        return say(ports, prompt, "prompt_gone");
+      const ended = readRuntime(deps.dataDir, id)?.relayEnd;
+      if (ended !== undefined && ended >= startedAt)
+        return say(ports, prompt, "tool_ended");
+      if (sinceDecision >= DECISION_POLL_MS) {
+        sinceDecision = 0;
+        const decision = await readDecision(deps, id, requestId, nonce);
+        if (decision?.state === "gone")
+          return say(ports, prompt, "gone");
+        const answer = typedAnswer(decision?.state);
+        if (answer !== undefined) {
+          const done = await pressAnswer(target.pane, ports, prompt, answer);
+          return say(ports, prompt, done === "typed" ? `typed ${answer}` : "prompt_gone");
+        }
+        if (decision !== undefined && decision.state !== "pending")
+          return say(ports, prompt, `left ${decision.state}`);
+      }
+      await ports.wait(LOCAL_POLL_MS);
+      waited += LOCAL_POLL_MS;
+      sinceDecision += LOCAL_POLL_MS;
+    }
+    say(ports, prompt, "max_wait");
+  } catch {
+    say(ports, prompt, "error");
+  } finally {
+    try {
+      await post(deps, wakeRef, { waiting: false }, CLEAR_BUDGET_MS);
+    } catch {}
+  }
+}
+async function runRelay(options) {
+  const { deps, id, ports, target } = options;
+  let handled;
+  for (;; ) {
+    if (ports.cancelled?.())
+      return;
+    if (options.agyAlive && !options.agyAlive())
+      return say(ports, undefined, "agy_gone");
+    const at = readRuntime(deps.dataDir, id)?.relayAt ?? 0;
+    if (ports.now() - at >= RELAY_WINDOW_MS)
+      return say(ports, undefined, "window_end");
+    const shot = await capture(target.pane, ports);
+    const prompt = shot === undefined ? undefined : parseScreenPrompt(shot);
+    if (prompt === undefined)
+      handled = undefined;
+    else if (prompt.signature !== handled) {
+      handled = prompt.signature;
+      await relayPrompt(options, prompt);
+    }
+    await ports.wait(RELAY_POLL_MS);
+  }
+}
+async function relayMain(options) {
+  const { deps, id, agyPid, ports } = options;
+  try {
+    const target = await findPane(agyPid, ports.run, options.socketOk);
+    if (target === undefined) {
+      changeRuntime(deps.dataDir, id, (value) => {
+        value.relayNoPane = agyPid;
+      });
+      say(ports, undefined, "no_pane");
+      return;
+    }
+    await runRelay({
+      deps,
+      id,
+      target,
+      ports: { ...ports, run: socketRun(ports.run, target.socket) },
+      agyAlive: options.agyAlive
+    });
+  } catch {
+    say(ports, undefined, "error");
+  } finally {
+    try {
+      changeRuntime(deps.dataDir, id, (value) => {
+        if (value.relay?.pid === process.pid)
+          delete value.relay;
+      });
+    } catch {}
+  }
+}
+function relayTrace(dataDir, id, now) {
+  return (line) => logLine(dataDir, now(), {
+    event: "RelayTrace",
+    session: id,
+    bound: false,
+    status: line
+  });
+}
+
+import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
+import { accessSync, constants, statSync as statSync2 } from "node:fs";
+import { basename as basename3, isAbsolute as isAbsolute2, join as join7 } from "node:path";
 var SHELL_TOOL = "run_command";
 var TICK_MS = 2000;
 var MAX_SEND_TRIES = 3;
 var CONTROL2 = /[\u0000-\u001f\u007f-\u009f]/;
 function agyDir(dataDir) {
-  return join6(dataDir, "agy");
+  return join7(dataDir, "agy");
 }
 function readAgy(dataDir, agyPid) {
-  return readJson(join6(agyDir(dataDir), `${agyPid}.json`));
+  return readJson(join7(agyDir(dataDir), `${agyPid}.json`));
 }
 function changeAgy(dataDir, agyPid, change) {
   withLock(agyDir(dataDir), () => {
     const value = readAgy(dataDir, agyPid) ?? {};
     change(value);
-    writeJsonAtomic(join6(agyDir(dataDir), `${agyPid}.json`), value);
+    writeJsonAtomic(join7(agyDir(dataDir), `${agyPid}.json`), value);
   });
 }
 function noteCurrent(dataDir, agyPid, id, now) {
@@ -2045,7 +2565,7 @@ function shellQuote(value) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 function rewriteCommand(runtime, launcher, original) {
-  if (!isAbsolute(launcher))
+  if (!isAbsolute2(launcher))
     return;
   const run = shellQuote(runtime);
   const file = shellQuote(launcher);
@@ -2105,9 +2625,9 @@ function realExePorts() {
   };
 }
 function validExe(path, ports) {
-  if (!path || CONTROL2.test(path) || !isAbsolute(path))
+  if (!path || CONTROL2.test(path) || !isAbsolute2(path))
     return false;
-  if (basename(path) !== "agy")
+  if (basename3(path) !== "agy")
     return false;
   try {
     const found = ports.stat(path);
@@ -2121,7 +2641,7 @@ function validExe(path, ports) {
   }
 }
 function spawnSidecar(file, id, agyPid, env) {
-  const child = spawn2(process.execPath, [file, id], {
+  const child = spawn3(process.execPath, [file, id], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -2230,7 +2750,7 @@ var realLiveness = {
   readProc: readProcFile
 };
 
-import { dirname as dirname2, join as join7, resolve } from "node:path";
+import { dirname as dirname2, join as join8, resolve as resolve2 } from "node:path";
 var HARNESSIM_URL = /^https?:\/\/(?:[a-z0-9-]+\.)*harnessim\.com(?::\d+)?(?:\/|$)/i;
 function isHarnessimServer(name, entry) {
   if (name.toLowerCase() === "harnessim")
@@ -2247,7 +2767,7 @@ function serversIn(value) {
 }
 function upFrom(cwd) {
   const dirs = [];
-  let dir = resolve(cwd);
+  let dir = resolve2(cwd);
   for (;; ) {
     dirs.push(dir);
     const parent = dirname2(dir);
@@ -2258,12 +2778,12 @@ function upFrom(cwd) {
 }
 function findHandAddedServers2(home, cwd) {
   const found = [];
-  const global = join7(home, ".gemini", "config", "mcp_config.json");
+  const global = join8(home, ".gemini", "config", "mcp_config.json");
   for (const [name, entry] of serversIn(readJson(global)))
     if (isHarnessimServer(name, entry))
       found.push({ name, scope: "user" });
   for (const dir of upFrom(cwd)) {
-    const file = join7(dir, ".agents", "mcp_config.json");
+    const file = join8(dir, ".agents", "mcp_config.json");
     for (const [name, entry] of serversIn(readJson(file)))
       if (isHarnessimServer(name, entry))
         found.push({ name, scope: "project", dir });
@@ -2271,7 +2791,7 @@ function findHandAddedServers2(home, cwd) {
   return found;
 }
 function removeStep(server) {
-  const file = server.dir === undefined ? "~/.gemini/config/mcp_config.json" : join7(server.dir, ".agents", "mcp_config.json");
+  const file = server.dir === undefined ? "~/.gemini/config/mcp_config.json" : join8(server.dir, ".agents", "mcp_config.json");
   return `delete "${shownName(server.name)}" under mcpServers in ${file}`;
 }
 function agyHandAddedNotice(found) {
@@ -2283,7 +2803,7 @@ function agyHandAddedNotice(found) {
 var TAIL_BYTES = 262144;
 var IDENTITY_LINE = "Identity set:";
 function readTail(path) {
-  const file = path.startsWith("~/") ? join8(homedir2(), path.slice(2)) : path;
+  const file = path.startsWith("~/") ? join9(homedir2(), path.slice(2)) : path;
   if (!file || !existsSync2(file))
     return "";
   const size = statSync3(file).size;
@@ -2302,7 +2822,7 @@ function removeFile(path) {
     unlinkSync(path);
   } catch {}
 }
-function capture(args, answer) {
+function capture2(args, answer) {
   const identity = identityFromSetIdentity(args, answer);
   const grant = wakeFromSetIdentity(answer);
   const claim = grant ? undefined : claimFromSetIdentity(answer);
@@ -2319,7 +2839,7 @@ function fromTranscript(args, tail) {
   if (last === -1)
     return;
   const section = tail.slice(last);
-  const found = capture(args, section);
+  const found = capture2(args, section);
   if (found?.grant)
     return { ...found, grant: { token: found.grant.token } };
   if (found?.claim)
@@ -2342,7 +2862,7 @@ function capturedIdentity(input, readTailOf) {
       return;
     }
   }
-  const direct = capture(args, input.result);
+  const direct = capture2(args, input.result);
   if (!direct || direct.grant || direct.claim || !direct.identity)
     return direct;
   try {
@@ -2578,6 +3098,7 @@ async function preInvocation(input, original, lines = [], ports) {
     const deps = agyDeps(original);
     const now = deps.now?.() ?? Date.now();
     noteTurn(deps.dataDir, id, now);
+    endRelay(deps.dataDir, id, now);
     const lazy = ports !== undefined && claimStart(deps, id, now);
     if (ports && lazy) {
       const { start } = await startWork(input, original, ports, lines);
@@ -2621,6 +3142,11 @@ async function dispatch(entry, input, deps, ports, taken = []) {
   if (input && entry === "pre-invocation")
     return preInvocation(input, deps, taken, ports.lazyStart ? ports : undefined);
   if (input && entry === "pre-tool") {
+    if (isRelayTool(input.toolName)) {
+      try {
+        ports.relay?.(input);
+      } catch {}
+    }
     if (input.toolName === SHELL_TOOL) {
       try {
         return ports.shellRewrite?.(input) ?? "{}";
@@ -2638,6 +3164,8 @@ async function dispatch(entry, input, deps, ports, taken = []) {
     }
   }
   if (input && entry === "post-tool") {
+    if (isRelayTool(input.toolName))
+      endRelay(deps.dataDir, input.conversationId, deps.now?.() ?? Date.now());
     return hook(entry, input, deps, ports, await redeemClaimed(input, deps, ports));
   }
   return hook(entry, input, deps, ports);
@@ -2690,6 +3218,15 @@ try {
       runtime: process.execPath,
       launcher: fileURLToPath(new URL("./sidecar-launch.mjs", import.meta.url)),
       live: realLiveness
+    }),
+    relay: (call) => void startRelay({
+      dataDir,
+      id: call.conversationId,
+      agyPid,
+      cwd,
+      env: process.env,
+      file: fileURLToPath(new URL("./relay.mjs", import.meta.url)),
+      now: Date.now()
     }),
     readTail,
     remove: removeFile,
