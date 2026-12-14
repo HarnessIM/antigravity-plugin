@@ -1031,7 +1031,7 @@ function abortableSleep(ms, signal) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.15";
+var VERSION2 = "0.3.16";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -1308,6 +1308,11 @@ function adoptLegacyRecord(dataDir, id, now, remove) {
 
 import { execFile } from "node:child_process";
 import { lstatSync, readFileSync as readFileSync3 } from "node:fs";
+function trace(ports, line) {
+  try {
+    ports.trace?.(line);
+  } catch {}
+}
 var POLL_MS = 2000;
 var GIVE_UP_MS = 300000;
 var VERIFY_MS = 3000;
@@ -1439,33 +1444,42 @@ async function submit(pane, text, first, ports) {
   const saved = first.state === "typing" ? first.input : "";
   if (first.state === "typing") {
     if (saved === "")
-      return { kind: "aborted" };
+      return { kind: "aborted", why: "typing_blank" };
     const again = await look(pane, ports);
     if (!again || again.state !== "typing" || again.input !== saved)
-      return { kind: "aborted" };
+      return { kind: "aborted", why: "typing_changed" };
     await keys(pane, ports, "C-e", "C-u");
     const cleared = await look(pane, ports);
     if (!cleared || cleared.state !== "idle") {
       await restore(pane, ports, saved, ports.now() + GIVE_UP_MS);
-      return { kind: "aborted" };
+      return {
+        kind: "aborted",
+        why: `clear_failed state=${cleared?.state ?? "gone"}`
+      };
     }
   } else {
     const again = await look(pane, ports);
     if (!again || again.state !== "idle")
-      return { kind: "aborted" };
+      return {
+        kind: "aborted",
+        why: `not_idle state=${again?.state ?? "gone"}`
+      };
   }
   await literal(pane, ports, text);
   const typed = await look(pane, ports);
   if (!typed || typed.state !== "typing" || typed.input !== text) {
+    const why = `echo state=${typed?.state ?? "gone"} shown=${typed?.input.length ?? 0} typed=${text.length}`;
     await undoTyped(pane, ports, text);
     await restore(pane, ports, saved, ports.now() + GIVE_UP_MS);
-    return { kind: "aborted" };
+    return { kind: "aborted", why };
   }
   await keys(pane, ports, "Enter");
   if (!await started(pane, ports)) {
+    const end = await look(pane, ports);
+    const why = `no_turn state=${end?.state ?? "gone"} shown=${end?.input.length ?? 0}`;
     await undoTyped(pane, ports, text);
     await restore(pane, ports, saved, ports.now() + GIVE_UP_MS);
-    return { kind: "failed" };
+    return { kind: "failed", why };
   }
   const restored = await restore(pane, ports, saved, ports.now() + GIVE_UP_MS);
   return { kind: "delivered", restored };
@@ -1481,13 +1495,20 @@ async function injectWake(pane, text, ports) {
     if (attempt > 1)
       await ports.wait(RETRY_GAP_MS);
     const ready = await waitReady(pane, ports, deadline, attempt > 1 && last === "not_started");
-    if (ready.kind === "stop")
+    if (ready.kind === "stop") {
+      trace(ports, `attempt=${attempt} stop reason=${ready.reason}`);
       return refused(ready.reason);
-    if (ready.kind === "busy")
+    }
+    if (ready.kind === "busy") {
+      trace(ports, `attempt=${attempt} busy_after_enter`);
       return { delivered: true, restored: true };
+    }
     const done = await submit(pane, text, ready.look, ports);
-    if (done.kind === "delivered")
+    if (done.kind === "delivered") {
+      trace(ports, `attempt=${attempt} delivered`);
       return { delivered: true, restored: done.restored };
+    }
+    trace(ports, `attempt=${attempt} ready=${ready.look.state} ${done.kind} ${done.why}`);
     last = done.kind === "failed" ? "not_started" : "changed";
   }
   return refused(last);
@@ -1569,13 +1590,19 @@ function agyAlive(pid, readProc) {
 }
 async function typeWake(options) {
   const { agyPid, text, ports, readProc, socketOk } = options;
-  if (!wakeTextOk(text))
+  if (!wakeTextOk(text)) {
+    trace(ports, "refused text");
     return false;
-  if (!agyAlive(agyPid, readProc) || agyPid === undefined)
+  }
+  if (!agyAlive(agyPid, readProc) || agyPid === undefined) {
+    trace(ports, "refused agy_not_alive");
     return false;
+  }
   const target = await findPane(agyPid, ports.run, socketOk);
-  if (!target)
+  if (!target) {
+    trace(ports, "refused no_pane");
     return false;
+  }
   const result = await injectWake(target.pane, text, {
     ...ports,
     run: socketRun(ports.run, target.socket)
