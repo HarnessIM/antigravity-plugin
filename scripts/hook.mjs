@@ -9,7 +9,7 @@ function exitCleanly(code = 0, graceMs = EXIT_GRACE_MS) {
   setTimeout(() => process.exit(code), graceMs).unref();
 }
 
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import {
   closeSync as closeSync2,
   existsSync as existsSync2,
@@ -580,7 +580,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.38";
+var VERSION = "0.16.39";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -1200,7 +1200,7 @@ function modelNotice(input) {
 import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join as join3 } from "node:path";
-var VERSION2 = "0.3.23";
+var VERSION2 = "0.3.24";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -2650,8 +2650,11 @@ function relayTrace(dataDir, id, now) {
 
 import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
 import { accessSync, constants, statSync as statSync2 } from "node:fs";
-import { basename as basename3, isAbsolute as isAbsolute3, join as join7, win32 } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute3, join as join7, win32 as win322 } from "node:path";
 
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { homedir as homedir2 } from "node:os";
+import { win32 } from "node:path";
 var PROC_PATH = /^\/proc\/(\d+)\/(comm|stat)$/;
 function windowsWalkProc(table = { parentPid, processName }) {
   return (path) => {
@@ -2682,10 +2685,44 @@ function walkProc(platform = process.platform) {
 function aliveProc(platform = process.platform) {
   return platform === "win32" ? windowsAliveProc() : readProcFile;
 }
+var LAUNCH_TIMEOUT_MS = 20000;
+var DETACHED_PROCESS = 8;
+var LAUNCH_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$vars = [string[]]@([Environment]::GetEnvironmentVariables().GetEnumerator() | Where-Object { -not $_.Key.StartsWith('=') } | ForEach-Object { $_.Key + '=' + $_.Value })",
+  `$startup = New-CimInstance -CimClass (Get-CimClass -ClassName Win32_ProcessStartup) -ClientOnly -Property @{ CreateFlags = [uint32]${DETACHED_PROCESS}; EnvironmentVariables = $vars }`,
+  "$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:HARNESSIM_AGY_LAUNCH_LINE; CurrentDirectory = $env:HARNESSIM_AGY_LAUNCH_CWD; ProcessStartupInformation = $startup }",
+  "if ($made.ReturnValue -ne 0) { exit 1 }",
+  "[Console]::Out.Write($made.ProcessId)"
+].join("; ");
+var runPowershell = (bin, args, env) => execFileSync2(bin, args, {
+  cwd: homedir2(),
+  env,
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", "ignore"],
+  windowsHide: true,
+  timeout: LAUNCH_TIMEOUT_MS
+});
+function spawnOutsideJob(file, id, env, run = runPowershell, node = process.execPath, home = homedir2()) {
+  const childEnv = {};
+  for (const [key, value] of Object.entries(env))
+    if (key.toLowerCase() !== "psmodulepath")
+      childEnv[key] = value;
+  childEnv.HARNESSIM_AGY_LAUNCH_LINE = `"${node}" "${file}" ${id}`;
+  childEnv.HARNESSIM_AGY_LAUNCH_CWD = home;
+  try {
+    const bin = win32.join(env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const pid = Number(run(bin, ["-NoProfile", "-NonInteractive", "-Command", LAUNCH_SCRIPT], childEnv).trim());
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+  } catch {
+    return;
+  }
+}
 
 var SHELL_TOOL = "run_command";
 var TICK_MS = 2000;
 var MAX_SEND_TRIES = 3;
+var RELAUNCH_MS = 60000;
 var CONTROL2 = /[\u0000-\u001f\u007f-\u009f]/;
 function agyDir(dataDir) {
   return join7(dataDir, "agy");
@@ -2736,7 +2773,7 @@ function powershellQuote(value) {
 }
 function rewriteCommand(runtime, launcher, original, platform = process.platform) {
   const windows = platform === "win32";
-  if (!(windows ? win32.isAbsolute(launcher) : isAbsolute3(launcher)))
+  if (!(windows ? win322.isAbsolute(launcher) : isAbsolute3(launcher)))
     return;
   const quote = windows ? powershellQuote : shellQuote;
   const run = quote(runtime);
@@ -2783,13 +2820,15 @@ function shellRewrite(input, context) {
       return "{}";
     if (agySidecarLive(dataDir, agyPid, live))
       return "{}";
+    const now = context.now ?? Date.now();
     let claimed = false;
     changeRuntime(dataDir, input.conversationId, (value) => {
-      if (value.rewrittenFor === agyPid)
+      if (value.rewrittenFor === agyPid && now - (value.rewrittenAt ?? 0) < RELAUNCH_MS)
         return;
       if (sidecarLive(dataDir, input.conversationId, live))
         return;
       value.rewrittenFor = agyPid;
+      value.rewrittenAt = now;
       claimed = true;
     });
     if (!claimed)
@@ -2820,7 +2859,7 @@ function realExePorts() {
   };
 }
 function namedAgy(path, platform) {
-  return platform === "win32" ? win32.isAbsolute(path) && win32.basename(path).toLowerCase() === "agy.exe" : isAbsolute3(path) && basename3(path) === "agy";
+  return platform === "win32" ? win322.isAbsolute(path) && win322.basename(path).toLowerCase() === "agy.exe" : isAbsolute3(path) && basename3(path) === "agy";
 }
 function validExe(path, ports) {
   if (!path || CONTROL2.test(path))
@@ -2838,12 +2877,19 @@ function validExe(path, ports) {
     return false;
   }
 }
-function spawnSidecar(file, id, agyPid, env) {
+function spawnSidecar(file, id, agyPid, env, platform = process.platform) {
+  const childEnv = {
+    ...process.env,
+    ...env,
+    HARNESSIM_AGY_PID: String(agyPid)
+  };
+  if (platform === "win32")
+    return spawnOutsideJob(file, id, childEnv);
   const child = spawn3(process.execPath, [file, id], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
-    env: { ...process.env, ...env, HARNESSIM_AGY_PID: String(agyPid) }
+    env: childEnv
   });
   child.on("error", () => {});
   child.unref();
@@ -2854,11 +2900,14 @@ function launchSidecar(options) {
   const id = conversationId(env.ANTIGRAVITY_CONVERSATION_ID);
   const agyPid = findAgyAncestor(options.pid, options.readProc);
   let started = false;
+  let tried = false;
   try {
-    if (id && agyPid !== undefined && hasAgentEnv(env) && validExe(env.ANTIGRAVITY_AGENTAPI_EXE, options.exe) && !agySidecarLive(dataDir, agyPid, options.live))
+    if (id && agyPid !== undefined && hasAgentEnv(env) && validExe(env.ANTIGRAVITY_AGENTAPI_EXE, options.exe) && !agySidecarLive(dataDir, agyPid, options.live)) {
+      tried = true;
       started = (options.spawnIt ?? spawnSidecar)(options.file, id, agyPid, env) !== undefined;
+    }
   } catch {}
-  if (!started && id) {
+  if (!started && !tried && id) {
     try {
       changeRuntime(dataDir, id, (value) => {
         delete value.rewrittenFor;
@@ -3001,7 +3050,7 @@ function agyHandAddedNotice(found) {
 var TAIL_BYTES = 262144;
 var IDENTITY_LINE = "Identity set:";
 function readTail(path) {
-  const file = path.startsWith("~/") ? join9(homedir2(), path.slice(2)) : path;
+  const file = path.startsWith("~/") ? join9(homedir3(), path.slice(2)) : path;
   if (!file || !existsSync2(file))
     return "";
   const size = statSync3(file).size;
@@ -3145,7 +3194,7 @@ async function startWork(input, deps, ports, taken) {
     ports.start(id, deps.cwd);
   } catch {}
   const extra = [
-    agyHandAddedNotice(findHandAddedServers2(deps.home ?? homedir2(), deps.cwd)),
+    agyHandAddedNotice(findHandAddedServers2(deps.home ?? homedir3(), deps.cwd)),
     modelNotice({ model: input.modelName })
   ].filter((line) => line !== undefined);
   taken.push(...extra);

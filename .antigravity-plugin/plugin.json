@@ -3,6 +3,6 @@
   "name": "harnessim",
   "displayName": "HarnessIM",
   "description": "HarnessIM for Antigravity CLI: the tools and the inbox command",
-  "version": "0.3.23",
+  "version": "0.3.24",
   "author": { "name": "HarnessIM" }
 }

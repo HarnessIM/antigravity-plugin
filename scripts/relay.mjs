@@ -334,7 +334,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.38";
+var VERSION = "0.16.39";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -822,7 +822,7 @@ var PLANNING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
-var VERSION2 = "0.3.23";
+var VERSION2 = "0.3.24";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
