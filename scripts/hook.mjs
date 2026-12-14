@@ -415,7 +415,7 @@ function wakeNoticeText(identity, waiting) {
   }
   return `HarnessIM for ${who}: ${summary.text} - call check_notifications`;
 }
-var REFUSED_NOTICE = "HarnessIM live delivery stopped: the wake token was refused (the HarnessIM " + "session ended). Run /mcp if HarnessIM tools are missing, then call set_identity.";
+var REFUSED_NOTICE = "HarnessIM live delivery stopped: the wake token was refused (the HarnessIM " + "session ended). Reconnect the HarnessIM MCP server if HarnessIM tools are missing, then call set_identity.";
 function downNotice(reason) {
   return `HarnessIM live delivery is down (${oneLine(reason, 80)}); call check_notifications manually until it recovers`;
 }
@@ -572,7 +572,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.34";
+var VERSION = "0.16.35";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -686,6 +686,25 @@ var CHANNEL_EVENT_KINDS = [
   "task",
   "page"
 ];
+
+var NOT_WATCHING = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
+var RECONNECT_FIRST = "reconnect the HarnessIM MCP server first if HarnessIM tools are missing";
+var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + `resume live notifications (${RECONNECT_FIRST}).`;
+var WAKE_ONLY = "This plugin tells the session when something is waiting for its " + "identity: call check_notifications then, not after every task.";
+function noWakeTokenNotice(who) {
+  return `HarnessIM plugin: the server handed back no wake token for ${who}, so live notifications are off in this session.`;
+}
+function boundNotice(who, waiting = "") {
+  return `HarnessIM plugin: live notifications now follow ${who} in this session.${waiting} ${WAKE_ONLY}`;
+}
+var TWO_SERVERS_HEAD = "HarnessIM plugin: a HarnessIM MCP server was also added by hand, so this session has two. Ask the user to remove it and keep the plugin's: ";
+var TWO_SERVERS_TAIL = ". With both, every HarnessIM tool loads twice, or the plugin's server is dropped and the session loses its identity on a reconnect.";
+function twoServersNotice(items) {
+  return `${TWO_SERVERS_HEAD}${items.join("; ")}${TWO_SERVERS_TAIL}`;
+}
+function shownName(name) {
+  return name.replace(/[^A-Za-z0-9_. -]/g, "?").slice(0, 64);
+}
 
 var REVIVE_WINDOW_MS = 10 * 60000;
 function rebindArgument(identity) {
@@ -1090,18 +1109,15 @@ function refusalNotice(error, toolResponse) {
 var SESSION_START_BUDGET_MS = 4000;
 var PROMPT_BUDGET_MS = 2500;
 var SET_IDENTITY_BUDGET_MS = 3000;
-var WAKE_ONLY = "This plugin tells the session when something is waiting for its " + "identity: call check_notifications then, not after every task.";
 var MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9 .:_\-[\]()/+]{0,59}$/;
 function modelNotice(input) {
   const model = typeof input.model === "string" ? input.model.trim() : "";
   return MODEL_NAME.test(model) ? `Pass model: "${model}" when you call set_identity, so the work you finish is recorded with it.` : undefined;
 }
-var NOT_WATCHING = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
-var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + "resume live notifications (run /mcp first if HarnessIM tools are missing).";
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.13";
+var VERSION2 = "0.3.14";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -2076,16 +2092,14 @@ function findHandAddedServers2(home, cwd) {
   }
   return found;
 }
-var NOTICE_HEAD = "HarnessIM plugin: a HarnessIM MCP server was also added by hand, so this session has two. Ask the user to remove it and keep the plugin's: ";
-var NOTICE_TAIL = ". With both, every HarnessIM tool loads twice, or the plugin's server is dropped and the session loses its identity on a reconnect.";
-function shownName(name) {
-  return name.replace(/[^A-Za-z0-9_. -]/g, "?").slice(0, 64);
+function removeStep(server) {
+  const file = server.dir === undefined ? "~/.gemini/config/mcp_config.json" : join7(server.dir, ".agents", "mcp_config.json");
+  return `delete "${shownName(server.name)}" under mcpServers in ${file}`;
 }
 function agyHandAddedNotice(found) {
   if (found.length === 0)
     return;
-  const which = found.map((s) => `"${shownName(s.name)}" (${s.scope} scope)${s.dir === undefined ? "" : ` (in ${s.dir})`}`).join("; ");
-  return `${NOTICE_HEAD}${which}${NOTICE_TAIL}`;
+  return twoServersNotice(found.map((s) => `"${shownName(s.name)}" (${s.scope} scope): ${removeStep(s)}`));
 }
 
 var TAIL_BYTES = 262144;
@@ -2179,8 +2193,6 @@ function saveCaptured(deps, id, found) {
       delete state.wake;
   });
 }
-var NOT_WATCHING2 = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
-var REFUSED2 = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + "resume live notifications (run /mcp first if HarnessIM tools are missing).";
 function checkWithinStart(deps, id) {
   return checkWithin(deps, id, "antigravity-session-start", SESSION_START_BUDGET_MS);
 }
@@ -2189,7 +2201,7 @@ async function startLine(deps, id) {
     const state = loadState(deps.dataDir, id);
     if (!state.wake) {
       const hint = resolveIdentity(undefined, findProjectFile(deps.cwd)?.file, loadDepsConfig(deps));
-      return hint ? `${NOT_WATCHING2} This project's identity is ${describeIdentity(hint)}.` : NOT_WATCHING2;
+      return hint ? `${NOT_WATCHING} This project's identity is ${describeIdentity(hint)}.` : NOT_WATCHING;
     }
     const who = wakeNotice(state.identity).identity;
     const outcome = await checkWithinStart(agyDeps(deps), id);
@@ -2202,7 +2214,7 @@ async function startLine(deps, id) {
           delete value.lostOwed;
         });
       } catch {}
-      return state.identity || after.identityLost?.via === "taken_over" ? lostNoticeOf(after) : REFUSED2;
+      return state.identity || after.identityLost?.via === "taken_over" ? lostNoticeOf(after) : REFUSED;
     }
     if (outcome.kind === "wake")
       return `HarnessIM: ${outcome.notice.text}. ${READ_HINT}`;
@@ -2377,10 +2389,10 @@ function hasOwed(runtime) {
 }
 async function boundLine(bound, deps, id) {
   if (!bound.token)
-    return `HarnessIM plugin: the server handed back no wake token for ${bound.who}, so live notifications are off in this session.`;
+    return noWakeTokenNotice(bound.who);
   const first = await checkWithin(deps, id, "set_identity", SET_IDENTITY_BUDGET_MS);
   const waiting = first.kind === "wake" ? ` Something is already waiting: ${first.notice.text}. ${READ_HINT}` : " Nothing is waiting now.";
-  return `HarnessIM plugin: live notifications now follow ${bound.who} in this session.${waiting} ${WAKE_ONLY}`;
+  return boundNotice(bound.who, waiting);
 }
 async function preInvocation(input, original, lines = [], ports) {
   const id = input.conversationId;
