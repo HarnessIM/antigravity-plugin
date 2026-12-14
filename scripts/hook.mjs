@@ -1,6 +1,14 @@
 import { readFileSync as readFileSync4 } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+var EXIT_GRACE_MS = 500;
+var ignore = () => {};
+function exitCleanly(code = 0, graceMs = EXIT_GRACE_MS) {
+  process.stdout.on("error", ignore);
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), graceMs).unref();
+}
+
 import { homedir as homedir2 } from "node:os";
 import {
   closeSync as closeSync2,
@@ -572,7 +580,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.35";
+var VERSION = "0.16.37";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -1117,7 +1125,7 @@ function modelNotice(input) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.14";
+var VERSION2 = "0.3.15";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -2480,7 +2488,7 @@ function hook(entry, input, deps, ports, redeemed) {
 
 var FUSE_MS = 6500;
 var finished = false;
-function finish(text) {
+function finish(text, graceMs) {
   if (finished)
     return;
   finished = true;
@@ -2489,12 +2497,12 @@ function finish(text) {
     try {
       logHookRun(dataDirectory(), process.argv[2] ?? "", seen, text);
     } catch {}
-    process.exit(0);
+    exitCleanly(0, graceMs);
   });
 }
 var taken = [];
 var seen;
-var fuse = setTimeout(() => finish(partialOutput(taken)), FUSE_MS);
+var fuse = setTimeout(() => finish(partialOutput(taken), 0), FUSE_MS);
 var out = "{}";
 try {
   const input = parseHookInput(readFileSync4(0, "utf8"));

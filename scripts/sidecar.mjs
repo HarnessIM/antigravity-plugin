@@ -1,3 +1,11 @@
+var EXIT_GRACE_MS = 500;
+var ignore = () => {};
+function exitCleanly(code = 0, graceMs = EXIT_GRACE_MS) {
+  process.stdout.on("error", ignore);
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), graceMs).unref();
+}
+
 var DEFAULT_BACKOFF = {
   baseMs: 1000,
   maxMs: 60000,
@@ -504,7 +512,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.35";
+var VERSION = "0.16.37";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -1023,7 +1031,7 @@ function abortableSleep(ms, signal) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.14";
+var VERSION2 = "0.3.15";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -1852,4 +1860,4 @@ if (id && Number.isSafeInteger(agyPid) && agyPid > 1) {
     });
   } catch {}
 }
-process.exit(0);
+exitCleanly(0);
