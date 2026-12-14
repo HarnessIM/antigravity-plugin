@@ -1029,12 +1029,49 @@ function abortableSleep(ms, signal) {
   });
 }
 
+import { lstatSync, mkdirSync as mkdirSync2 } from "node:fs";
 import { homedir } from "node:os";
-import { join as join3 } from "node:path";
-var VERSION2 = "0.3.21";
+import { isAbsolute, join as join3 } from "node:path";
+var VERSION2 = "0.3.22";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
-  return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
+  return env.PLUGIN_DATA || defaultDataDirectory();
+}
+var POINTER_FILE = "data-dir.json";
+function defaultDataDirectory(home = homedir()) {
+  return join3(home, ".harnessim", "antigravity");
+}
+function cleanPath(value) {
+  return typeof value === "string" && isAbsolute(value) && !value.includes("\x00") && !value.split(/[\\/]/).includes("..");
+}
+function resolveDataDirectory(env = process.env, home = homedir(), uid = process.getuid?.()) {
+  if (env.PLUGIN_DATA)
+    return env.PLUGIN_DATA;
+  const fallback = defaultDataDirectory(home);
+  try {
+    const target = readJson(join3(fallback, POINTER_FILE))?.dir;
+    if (!cleanPath(target))
+      return fallback;
+    const stat = lstatSync(target);
+    if (!stat.isDirectory() || uid !== undefined && stat.uid !== uid)
+      return fallback;
+    return target;
+  } catch {
+    return fallback;
+  }
+}
+function writeDataDirPointer(env = process.env, home = homedir()) {
+  try {
+    const dir = env.PLUGIN_DATA;
+    const fallback = defaultDataDirectory(home);
+    if (!cleanPath(dir) || dir === fallback)
+      return;
+    const file = join3(fallback, POINTER_FILE);
+    if (readJson(file)?.dir === dir)
+      return;
+    mkdirSync2(fallback, { recursive: true, mode: 448 });
+    writeJsonAtomic(file, { dir });
+  } catch {}
 }
 function conversationId(value) {
   return typeof value === "string" && CONVERSATION_ID.test(value) ? value : undefined;
@@ -1062,20 +1099,20 @@ function sendCommand(env, id, text) {
   const line = oneLine(text, SEND_TEXT_MAX);
   if (line.startsWith("-"))
     throw new Error("unsafe_text");
-  const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agentapi";
-  return { bin, args: ["send-message", "--as-user", id, line] };
+  const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agy";
+  return { bin, args: ["agentapi", "send-message", id, line] };
 }
 
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
 import { accessSync, constants, statSync as statSync2 } from "node:fs";
-import { basename, isAbsolute, join as join6 } from "node:path";
+import { basename, isAbsolute as isAbsolute2, join as join6 } from "node:path";
 
 import {
   chmodSync as chmodSync2,
   closeSync,
   fstatSync,
   fchmodSync,
-  mkdirSync as mkdirSync2,
+  mkdirSync as mkdirSync3,
   openSync,
   readFileSync as readFileSync2,
   readSync,
@@ -1091,7 +1128,7 @@ var traces = new WeakMap;
 var safeTool = (tool) => typeof tool === "string" && TOOL_TEXT.test(tool) ? tool : undefined;
 function appendWaitingLog(dataDir, line) {
   try {
-    mkdirSync2(dataDir, { recursive: true, mode: 448 });
+    mkdirSync3(dataDir, { recursive: true, mode: 448 });
     const path = join4(dataDir, LOG_FILE);
     const fd = openSync(path, "a", 384);
     try {
@@ -1307,7 +1344,7 @@ function adoptLegacyRecord(dataDir, id, now, remove) {
 }
 
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync as readFileSync3 } from "node:fs";
+import { lstatSync as lstatSync2, readFileSync as readFileSync3 } from "node:fs";
 function trace(ports, line) {
   try {
     ports.trace?.(line);
@@ -1674,7 +1711,7 @@ function ownSocket(path) {
   if (path.split("/").includes(".."))
     return false;
   try {
-    const info = lstatSync(path);
+    const info = lstatSync2(path);
     return info.isSocket() && info.uid === process.getuid?.();
   } catch {
     return false;
@@ -1833,7 +1870,7 @@ function shellQuote(value) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 function rewriteCommand(runtime, launcher, original) {
-  if (!isAbsolute(launcher))
+  if (!isAbsolute2(launcher))
     return;
   const run = shellQuote(runtime);
   const file = shellQuote(launcher);
@@ -1893,7 +1930,7 @@ function realExePorts() {
   };
 }
 function validExe(path, ports) {
-  if (!path || CONTROL2.test(path) || !isAbsolute(path))
+  if (!path || CONTROL2.test(path) || !isAbsolute2(path))
     return false;
   if (basename(path) !== "agy")
     return false;
@@ -2023,7 +2060,7 @@ var agyPid = Number(process.env.HARNESSIM_AGY_PID);
 if (id && Number.isSafeInteger(agyPid) && agyPid > 1) {
   try {
     await runSidecar({
-      dataDir: dataDirectory(),
+      dataDir: resolveDataDirectory(),
       id,
       agyPid,
       exe: process.env.ANTIGRAVITY_AGENTAPI_EXE,

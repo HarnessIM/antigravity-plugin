@@ -819,12 +819,49 @@ function answerWaitSeconds(deps) {
 }
 var PLANNING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
+import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
-import { join as join4 } from "node:path";
-var VERSION2 = "0.3.21";
+import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
+var VERSION2 = "0.3.22";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
-  return env.PLUGIN_DATA || join4(homedir(), ".harnessim", "antigravity");
+  return env.PLUGIN_DATA || defaultDataDirectory();
+}
+var POINTER_FILE = "data-dir.json";
+function defaultDataDirectory(home = homedir()) {
+  return join4(home, ".harnessim", "antigravity");
+}
+function cleanPath(value) {
+  return typeof value === "string" && isAbsolute2(value) && !value.includes("\x00") && !value.split(/[\\/]/).includes("..");
+}
+function resolveDataDirectory(env = process.env, home = homedir(), uid = process.getuid?.()) {
+  if (env.PLUGIN_DATA)
+    return env.PLUGIN_DATA;
+  const fallback = defaultDataDirectory(home);
+  try {
+    const target = readJson(join4(fallback, POINTER_FILE))?.dir;
+    if (!cleanPath(target))
+      return fallback;
+    const stat = lstatSync(target);
+    if (!stat.isDirectory() || uid !== undefined && stat.uid !== uid)
+      return fallback;
+    return target;
+  } catch {
+    return fallback;
+  }
+}
+function writeDataDirPointer(env = process.env, home = homedir()) {
+  try {
+    const dir = env.PLUGIN_DATA;
+    const fallback = defaultDataDirectory(home);
+    if (!cleanPath(dir) || dir === fallback)
+      return;
+    const file = join4(fallback, POINTER_FILE);
+    if (readJson(file)?.dir === dir)
+      return;
+    mkdirSync3(fallback, { recursive: true, mode: 448 });
+    writeJsonAtomic(file, { dir });
+  } catch {}
 }
 function conversationId(value) {
   return typeof value === "string" && CONVERSATION_ID.test(value) ? value : undefined;
@@ -852,8 +889,8 @@ function sendCommand(env, id, text) {
   const line = oneLine(text, SEND_TEXT_MAX);
   if (line.startsWith("-"))
     throw new Error("unsafe_text");
-  const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agentapi";
-  return { bin, args: ["send-message", "--as-user", id, line] };
+  const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agy";
+  return { bin, args: ["agentapi", "send-message", id, line] };
 }
 
 var EVENTS = {
@@ -1188,7 +1225,7 @@ function adoptLegacyRecord(dataDir, id, now, remove) {
 }
 
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync as readFileSync3 } from "node:fs";
+import { lstatSync as lstatSync2, readFileSync as readFileSync3 } from "node:fs";
 function trace(ports, line) {
   try {
     ports.trace?.(line);
@@ -1555,7 +1592,7 @@ function ownSocket(path) {
   if (path.split("/").includes(".."))
     return false;
   try {
-    const info = lstatSync(path);
+    const info = lstatSync2(path);
     return info.isSocket() && info.uid === process.getuid?.();
   } catch {
     return false;
