@@ -1031,7 +1031,7 @@ function abortableSleep(ms, signal) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.18";
+var VERSION2 = "0.3.19";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");

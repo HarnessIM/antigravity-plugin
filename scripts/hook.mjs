@@ -1125,7 +1125,7 @@ function modelNotice(input) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.18";
+var VERSION2 = "0.3.19";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -1559,14 +1559,21 @@ function optionsAfter(lines, from, once, deny) {
   const onceAt = rows.findIndex((r) => once.test(r));
   const denyAt = rows.findIndex((r) => deny.test(r));
   if (onceAt === -1 || denyAt === -1)
-    return false;
-  return endsScreen(lines, from + Math.max(onceAt, denyAt));
+    return "options";
+  return endsScreen(lines, from + Math.max(onceAt, denyAt)) ? "ok" : "tail";
 }
 function dividerAbove(lines, marker, word) {
+  let rule = false;
   for (let at = marker - 1;at >= 0; at -= 1) {
     const row = (lines[at] ?? "").trim();
     if (row === "")
       continue;
+    if (!rule && RULE_ROW.test(row)) {
+      rule = true;
+      continue;
+    }
+    if (rule)
+      return row === word;
     return row.startsWith(word) && row.includes("─");
   }
   return false;
@@ -1579,7 +1586,7 @@ function lastIndex(lines, marker) {
 }
 function readCommand(lines, marker) {
   if (!dividerAbove(lines, marker, "Command"))
-    return;
+    return "divider";
   const rows = [];
   let question = -1;
   for (let at = marker + 1;at < lines.length && at <= marker + MAX_COMMAND_ROWS; at += 1) {
@@ -1591,15 +1598,16 @@ function readCommand(lines, marker) {
     rows.push(row.replace(/^ {1,3}/, ""));
   }
   if (question === -1)
-    return;
-  if (!optionsAfter(lines, question + 1, COMMAND_ONCE, COMMAND_DENY))
-    return;
+    return "question";
+  const options = optionsAfter(lines, question + 1, COMMAND_ONCE, COMMAND_DENY);
+  if (options !== "ok")
+    return options;
   const raw = collapse(rows.join(" "));
   if (raw === "")
-    return;
+    return "detail";
   const detail = stripSidecarPrefix(raw);
   if (detail === "")
-    return;
+    return "detail";
   return {
     kind: "command",
     detail,
@@ -1607,8 +1615,9 @@ function readCommand(lines, marker) {
   };
 }
 function readEdit(lines, marker) {
-  if (!optionsAfter(lines, marker + 1, EDIT_ONCE, EDIT_DENY))
-    return;
+  const options = optionsAfter(lines, marker + 1, EDIT_ONCE, EDIT_DENY);
+  if (options !== "ok")
+    return options;
   let head = -1;
   for (let at = marker - 1;at >= 0 && at >= marker - MAX_EDIT_LOOKBACK; at -= 1) {
     if ((lines[at] ?? "").trim().startsWith("Pending edit")) {
@@ -1617,23 +1626,23 @@ function readEdit(lines, marker) {
     }
   }
   if (head === -1)
-    return;
+    return "divider";
   for (let at = head + 1;at < marker; at += 1) {
     const row = (lines[at] ?? "").trim();
     if (row === "")
       continue;
     const match = PATH_LINE.exec(row);
     if (!match?.[1])
-      return;
+      return "detail";
     return {
       kind: "edit",
       detail: match[1],
       signature: `edit:${collapse(row)}`
     };
   }
-  return;
+  return "detail";
 }
-function parseScreenPrompt(text) {
+function scan(text) {
   const lines = text.split(`
 `).map((line) => line.replace(/\s+$/, ""));
   const command = lastIndex(lines, COMMAND_MARKER);
@@ -1641,6 +1650,14 @@ function parseScreenPrompt(text) {
   if (command === -1 && edit === -1)
     return;
   return command > edit ? readCommand(lines, command) : readEdit(lines, edit);
+}
+function parseScreenPrompt(text) {
+  const found = scan(text);
+  return typeof found === "object" ? found : undefined;
+}
+function explainScreen(text) {
+  const found = scan(text);
+  return typeof found === "string" ? found : undefined;
 }
 function keyFor(prompt, answer) {
   if (answer === "allow_once")
@@ -2458,6 +2475,7 @@ async function relayPrompt(options, prompt) {
 async function runRelay(options) {
   const { deps, id, ports, target } = options;
   let handled;
+  let unparsed;
   for (;; ) {
     if (ports.cancelled?.())
       return;
@@ -2468,6 +2486,10 @@ async function runRelay(options) {
       return say(ports, undefined, "window_end");
     const shot = await capture(target.pane, ports);
     const prompt = shot === undefined ? undefined : parseScreenPrompt(shot);
+    const why = shot === undefined || prompt !== undefined ? undefined : explainScreen(shot);
+    if (why !== undefined && why !== unparsed)
+      say(ports, undefined, `marker_unparsed why=${why}`);
+    unparsed = why;
     if (prompt === undefined)
       handled = undefined;
     else if (prompt.signature !== handled) {
