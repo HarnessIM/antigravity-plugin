@@ -991,7 +991,81 @@ function noteTurn(dataDir, sessionId, now = Date.now()) {
   } catch {}
 }
 
+import { execFileSync } from "node:child_process";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync2 } from "node:fs";
+function parseProcessTable(text) {
+  const table = new Map;
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^(\d+),(\d+),(.+?)(?:,(\d*))?$/.exec(line.trim());
+    if (m)
+      table.set(Number(m[1]), {
+        ppid: Number(m[2]),
+        name: m[3].trim(),
+        ...m[4] ? { start: m[4] } : {}
+      });
+  }
+  return table;
+}
+var winTable;
+function powershellPath(env) {
+  const root = env["SystemRoot"] ?? env["SYSTEMROOT"] ?? env["windir"];
+  if (root === undefined || !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(root))
+    return;
+  return `${root.replace(/[\\/]+$/, "")}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+}
+function windowsProcesses() {
+  if (winTable)
+    return winTable;
+  try {
+    const shell = powershellPath(process.env);
+    if (shell === undefined) {
+      winTable = new Map;
+      return winTable;
+    }
+    const out = execFileSync(shell, [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Get-CimInstance Win32_Process | ForEach-Object { '{0},{1},{2},{3}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,$_.CreationDate.Ticks }"
+    ], {
+      encoding: "utf8",
+      timeout: 4000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    winTable = parseProcessTable(out);
+  } catch {
+    winTable = new Map;
+  }
+  return winTable;
+}
+function processName(pid) {
+  return process.platform === "win32" ? windowsProcesses().get(pid)?.name : undefined;
+}
 var SHIM_NAMES = new Set(["cmd.exe", "conhost.exe", "sh.exe", "bash.exe"]);
+function parentPid(pid) {
+  if (process.platform === "win32") {
+    const ppid = windowsProcesses().get(pid)?.ppid;
+    return ppid !== undefined && ppid > 0 ? ppid : undefined;
+  }
+  try {
+    const stat = readFileSync2(`/proc/${pid}/stat`, "utf8");
+    const after = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const ppid = Number(after[1]);
+    return Number.isFinite(ppid) && ppid > 0 ? ppid : undefined;
+  } catch {
+    try {
+      const out = execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], {
+        encoding: "utf8",
+        timeout: 1000
+      });
+      const ppid = Number(out.trim());
+      return Number.isFinite(ppid) && ppid > 0 ? ppid : undefined;
+    } catch {
+      return;
+    }
+  }
+}
 
 var DEAD_SLEEP_MS = 30000;
 var REFUSED_CONFIRM_MS = 1e4;
@@ -1029,10 +1103,10 @@ function abortableSleep(ms, signal) {
   });
 }
 
-import { lstatSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join as join3 } from "node:path";
-var VERSION2 = "0.3.22";
+var VERSION2 = "0.3.23";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -1069,7 +1143,7 @@ function writeDataDirPointer(env = process.env, home = homedir()) {
     const file = join3(fallback, POINTER_FILE);
     if (readJson(file)?.dir === dir)
       return;
-    mkdirSync2(fallback, { recursive: true, mode: 448 });
+    mkdirSync3(fallback, { recursive: true, mode: 448 });
     writeJsonAtomic(file, { dir });
   } catch {}
 }
@@ -1105,16 +1179,16 @@ function sendCommand(env, id, text) {
 
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
 import { accessSync, constants, statSync as statSync2 } from "node:fs";
-import { basename, isAbsolute as isAbsolute2, join as join6 } from "node:path";
+import { basename, isAbsolute as isAbsolute2, join as join6, win32 } from "node:path";
 
 import {
   chmodSync as chmodSync2,
   closeSync,
   fstatSync,
   fchmodSync,
-  mkdirSync as mkdirSync3,
+  mkdirSync as mkdirSync4,
   openSync,
-  readFileSync as readFileSync2,
+  readFileSync as readFileSync3,
   readSync,
   writeFileSync as writeFileSync2,
   writeSync
@@ -1128,7 +1202,7 @@ var traces = new WeakMap;
 var safeTool = (tool) => typeof tool === "string" && TOOL_TEXT.test(tool) ? tool : undefined;
 function appendWaitingLog(dataDir, line) {
   try {
-    mkdirSync3(dataDir, { recursive: true, mode: 448 });
+    mkdirSync4(dataDir, { recursive: true, mode: 448 });
     const path = join4(dataDir, LOG_FILE);
     const fd = openSync(path, "a", 384);
     try {
@@ -1143,7 +1217,7 @@ function appendWaitingLog(dataDir, line) {
   } catch {}
 }
 function rotate(path) {
-  const text = readFileSync2(path, "utf8");
+  const text = readFileSync3(path, "utf8");
   const tail = text.slice(Math.floor(text.length / 2));
   const cut = tail.indexOf(`
 `);
@@ -1344,7 +1418,7 @@ function adoptLegacyRecord(dataDir, id, now, remove) {
 }
 
 import { execFile } from "node:child_process";
-import { lstatSync as lstatSync2, readFileSync as readFileSync3 } from "node:fs";
+import { lstatSync as lstatSync2, readFileSync as readFileSync4 } from "node:fs";
 function trace(ports, line) {
   try {
     ports.trace?.(line);
@@ -1795,7 +1869,7 @@ async function typeWake(options) {
 }
 function readProcFile(path) {
   try {
-    return readFileSync3(path, "utf8");
+    return readFileSync4(path, "utf8");
   } catch {
     return;
   }
@@ -1821,6 +1895,37 @@ function realPorts(signal, beat) {
     }),
     cancelled: () => signal.aborted
   };
+}
+
+var PROC_PATH = /^\/proc\/(\d+)\/(comm|stat)$/;
+function windowsWalkProc(table = { parentPid, processName }) {
+  return (path) => {
+    const found = PROC_PATH.exec(path);
+    if (!found)
+      return;
+    const pid = Number(found[1]);
+    const name = table.processName(pid)?.toLowerCase().replace(/\.exe$/, "");
+    if (name === undefined)
+      return;
+    if (found[2] === "comm")
+      return name;
+    const parent = table.parentPid(pid);
+    return parent === undefined ? undefined : `${pid} (${name}) S ${parent}`;
+  };
+}
+function windowsAliveProc(alive = pidAlive) {
+  return (path) => {
+    const found = PROC_PATH.exec(path);
+    if (!found || found[2] !== "comm")
+      return;
+    return alive(Number(found[1])) ? "agy" : undefined;
+  };
+}
+function walkProc(platform = process.platform) {
+  return platform === "win32" ? windowsWalkProc() : readProcFile;
+}
+function aliveProc(platform = process.platform) {
+  return platform === "win32" ? windowsAliveProc() : readProcFile;
 }
 
 var SHELL_TOOL = "run_command";
@@ -1869,14 +1974,44 @@ function shellQuote(value) {
     return;
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
-function rewriteCommand(runtime, launcher, original) {
-  if (!isAbsolute2(launcher))
+function powershellQuote(value) {
+  if (value === "" || CONTROL2.test(value))
     return;
-  const run = shellQuote(runtime);
-  const file = shellQuote(launcher);
+  return `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
+}
+function rewriteCommand(runtime, launcher, original, platform = process.platform) {
+  const windows = platform === "win32";
+  if (!(windows ? win32.isAbsolute(launcher) : isAbsolute2(launcher)))
+    return;
+  const quote = windows ? powershellQuote : shellQuote;
+  const run = quote(runtime);
+  const file = quote(launcher);
   if (run === undefined || file === undefined)
     return;
-  return `${run} ${file} ; ${original}`;
+  return `${windows ? "& " : ""}${run} ${file} ; ${original}`;
+}
+function hookAgyPid(hook) {
+  const { input, dataDir, walk, live } = hook;
+  if ((hook.platform ?? process.platform) !== "win32")
+    return findAgyAncestor(hook.pid, walk);
+  if (!input)
+    return;
+  try {
+    const saved = readRuntime(dataDir, input.conversationId)?.agyPid;
+    const known = agyAlive(saved, live.readProc) ? saved : undefined;
+    if (hook.entry !== "pre-tool" || input.toolName !== SHELL_TOOL)
+      return known;
+    const found = known !== undefined && agySidecarLive(dataDir, known, live) ? known : findAgyAncestor(hook.pid, walk);
+    if (found === undefined)
+      return;
+    changeRuntime(dataDir, input.conversationId, (value) => {
+      value.agyPid = found;
+    });
+    noteCurrent(dataDir, found, input.conversationId, hook.now);
+    return found;
+  } catch {
+    return;
+  }
 }
 function shellRewrite(input, context) {
   try {
@@ -1888,7 +2023,7 @@ function shellRewrite(input, context) {
     const { dataDir, agyPid, live } = context;
     if (agyPid === undefined)
       return "{}";
-    const rewritten = rewriteCommand(context.runtime, context.launcher, original);
+    const rewritten = rewriteCommand(context.runtime, context.launcher, original, context.platform);
     if (rewritten === undefined)
       return "{}";
     if (agySidecarLive(dataDir, agyPid, live))
@@ -1929,10 +2064,13 @@ function realExePorts() {
     }
   };
 }
+function namedAgy(path, platform) {
+  return platform === "win32" ? win32.isAbsolute(path) && win32.basename(path).toLowerCase() === "agy.exe" : isAbsolute2(path) && basename(path) === "agy";
+}
 function validExe(path, ports) {
-  if (!path || CONTROL2.test(path) || !isAbsolute2(path))
+  if (!path || CONTROL2.test(path))
     return false;
-  if (basename(path) !== "agy")
+  if (!namedAgy(path, ports.platform ?? process.platform))
     return false;
   try {
     const found = ports.stat(path);
@@ -2052,7 +2190,7 @@ async function runSidecar(options) {
 }
 var realLiveness = {
   alive: pidAlive,
-  readProc: readProcFile
+  readProc: aliveProc()
 };
 
 var id = conversationId(process.argv[2]);
