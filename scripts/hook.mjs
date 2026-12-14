@@ -580,7 +580,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.37";
+var VERSION = "0.16.38";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -1125,7 +1125,7 @@ function modelNotice(input) {
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.19";
+var VERSION2 = "0.3.21";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
