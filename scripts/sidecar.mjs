@@ -1233,7 +1233,7 @@ function abortableSleep(ms, signal) {
 import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join as join4 } from "node:path";
-var VERSION2 = "0.4.1";
+var VERSION2 = "0.4.2";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();

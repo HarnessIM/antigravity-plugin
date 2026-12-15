@@ -982,7 +982,7 @@ function pidAlive(pid) {
   }
 }
 
-var VERSION2 = "0.4.1";
+var VERSION2 = "0.4.2";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -2952,9 +2952,19 @@ function realWakeCli(env = process.env) {
 var LIVE_PREFIX_LINE = "HarnessIM: to get live messages in this session, run one shell command now (for example: true), then go on with your task.";
 var CLI_MISSING_LINE = "The HarnessIM command is not installed on this computer, so live delivery to this session is off. Ask the operator to install it from harnessim.com.";
 var TAKEN_OVER_LINE2 = "HarnessIM: another session now holds this identity, so live delivery here has stopped. Do not call set_identity again unless the operator asks.";
+var HELPER_OFF_LINE = "HarnessIM: live delivery is off in this session. Call set_identity again to turn it on.";
+var HELPER_REFUSED_LINE = "HarnessIM: live delivery did not start: the wake claim was refused (used, late or not issued). Call set_identity again.";
+var APPROVED_LINES = [
+  HELPER_OFF_LINE,
+  HELPER_REFUSED_LINE,
+  TAKEN_OVER_LINE2
+];
 var BIND_RUN_MS = 3000;
 var BIND_TOTAL_MS = 4200;
 var HELD_TOKEN_MS = 1500;
+var SAY_RUN_MS = 1700;
+var SAY_BUDGET_MS = 1800;
+var SAY_EVERY_MS = 1000;
 var ENDPOINT_TOKEN = /^[a-z]{2}_[A-Za-z0-9._-]{16,512}$/;
 function agySessionKey(id) {
   return conversationId(id) === undefined ? undefined : `antigravity:${id}`;
@@ -2968,6 +2978,35 @@ function hookWakeArgs() {
     "--event",
     "after-set-identity"
   ];
+}
+function sayArgs() {
+  return ["hook", "wake", "--harness", "antigravity", "--event", "prompt"];
+}
+function approvedLine(out) {
+  const text = out.trim();
+  if (text === "" || text === "{}")
+    return;
+  try {
+    const whole = JSON.parse(text);
+    if (!isRecord(whole) || Object.keys(whole).join() !== "injectSteps")
+      return;
+    const steps = whole["injectSteps"];
+    if (!Array.isArray(steps) || steps.length !== 1)
+      return;
+    const step = steps[0];
+    if (!isRecord(step) || Object.keys(step).join() !== "systemMessage")
+      return;
+    const inner = step["systemMessage"];
+    if (!isRecord(inner) || Object.keys(inner).join() !== "systemMessage")
+      return;
+    const line = inner["systemMessage"];
+    return typeof line === "string" && APPROVED_LINES.includes(line) ? line : undefined;
+  } catch {
+    return;
+  }
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function createAgyWake(cli, id, raw) {
   const key = agySessionKey(id);
@@ -3028,6 +3067,19 @@ function createAgyWake(cli, id, raw) {
     },
     async armed() {
       return await this.state() === "armed";
+    },
+    async say() {
+      if (!usable)
+        return;
+      try {
+        const file = cli.find();
+        if (file === undefined)
+          return;
+        const ran = await cli.run(file, sayArgs(), raw, SAY_RUN_MS);
+        return ran.code === 0 ? approvedLine(ran.out) : undefined;
+      } catch {
+        return;
+      }
     },
     async heldToken() {
       if (!usable || key === undefined)

@@ -1329,7 +1329,7 @@ function modelNotice(input) {
 import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join as join4 } from "node:path";
-var VERSION2 = "0.4.1";
+var VERSION2 = "0.4.2";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -3547,9 +3547,19 @@ function realWakeCli(env = process.env) {
 var LIVE_PREFIX_LINE = "HarnessIM: to get live messages in this session, run one shell command now (for example: true), then go on with your task.";
 var CLI_MISSING_LINE = "The HarnessIM command is not installed on this computer, so live delivery to this session is off. Ask the operator to install it from harnessim.com.";
 var TAKEN_OVER_LINE2 = "HarnessIM: another session now holds this identity, so live delivery here has stopped. Do not call set_identity again unless the operator asks.";
+var HELPER_OFF_LINE = "HarnessIM: live delivery is off in this session. Call set_identity again to turn it on.";
+var HELPER_REFUSED_LINE = "HarnessIM: live delivery did not start: the wake claim was refused (used, late or not issued). Call set_identity again.";
+var APPROVED_LINES = [
+  HELPER_OFF_LINE,
+  HELPER_REFUSED_LINE,
+  TAKEN_OVER_LINE2
+];
 var BIND_RUN_MS = 3000;
 var BIND_TOTAL_MS = 4200;
 var HELD_TOKEN_MS = 1500;
+var SAY_RUN_MS = 1700;
+var SAY_BUDGET_MS = 1800;
+var SAY_EVERY_MS = 1000;
 var ENDPOINT_TOKEN = /^[a-z]{2}_[A-Za-z0-9._-]{16,512}$/;
 function agySessionKey(id) {
   return conversationId(id) === undefined ? undefined : `antigravity:${id}`;
@@ -3563,6 +3573,35 @@ function hookWakeArgs() {
     "--event",
     "after-set-identity"
   ];
+}
+function sayArgs() {
+  return ["hook", "wake", "--harness", "antigravity", "--event", "prompt"];
+}
+function approvedLine(out) {
+  const text = out.trim();
+  if (text === "" || text === "{}")
+    return;
+  try {
+    const whole = JSON.parse(text);
+    if (!isRecord(whole) || Object.keys(whole).join() !== "injectSteps")
+      return;
+    const steps = whole["injectSteps"];
+    if (!Array.isArray(steps) || steps.length !== 1)
+      return;
+    const step = steps[0];
+    if (!isRecord(step) || Object.keys(step).join() !== "systemMessage")
+      return;
+    const inner = step["systemMessage"];
+    if (!isRecord(inner) || Object.keys(inner).join() !== "systemMessage")
+      return;
+    const line = inner["systemMessage"];
+    return typeof line === "string" && APPROVED_LINES.includes(line) ? line : undefined;
+  } catch {
+    return;
+  }
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function createAgyWake(cli, id, raw) {
   const key = agySessionKey(id);
@@ -3623,6 +3662,19 @@ function createAgyWake(cli, id, raw) {
     },
     async armed() {
       return await this.state() === "armed";
+    },
+    async say() {
+      if (!usable)
+        return;
+      try {
+        const file = cli.find();
+        if (file === undefined)
+          return;
+        const ran = await cli.run(file, sayArgs(), raw, SAY_RUN_MS);
+        return ran.code === 0 ? approvedLine(ran.out) : undefined;
+      } catch {
+        return;
+      }
     },
     async heldToken() {
       if (!usable || key === undefined)
@@ -3965,6 +4017,32 @@ function noteBound(deps, id, found, route) {
   if (sayMissing)
     oweNote(deps.dataDir, id, CLI_MISSING_LINE);
 }
+function askHelper(deps, id, now, wake) {
+  if (wake === undefined)
+    return Promise.resolve(undefined);
+  try {
+    if (readRuntime(deps.dataDir, id)?.helper !== true)
+      return Promise.resolve(undefined);
+    let due = false;
+    changeRuntime(deps.dataDir, id, (value) => {
+      const last = value.sayAt;
+      due = typeof last !== "number" || now < last || now - last >= SAY_EVERY_MS;
+      if (due)
+        value.sayAt = now;
+    });
+    if (!due)
+      return Promise.resolve(undefined);
+    return withDeadline(SAY_BUDGET_MS, undefined, () => createAgyWake(wake.cli, id, wake.raw).say());
+  } catch {
+    return Promise.resolve(undefined);
+  }
+}
+async function withSaid(lines, saying) {
+  const said = await saying;
+  if (said === undefined || lines.some((line) => line.includes(said)))
+    return lines;
+  return [...lines, said];
+}
 var ASK_EVERY_MS = 20000;
 var TIMED_OUT = { kind: "quiet" };
 function checkWithin(deps, id, tier, budgetMs) {
@@ -4008,12 +4086,14 @@ async function helperSends(wake, id, viaHelper) {
 }
 async function preInvocation(input, original, lines = [], ports, wake) {
   const id = input.conversationId;
+  let saying = Promise.resolve(undefined);
   try {
     const base = withHeld(original, wake);
     const deps = agyDeps(base);
     const now = deps.now?.() ?? Date.now();
     noteTurn(deps.dataDir, id, now);
     endRelay(deps.dataDir, id, now);
+    saying = askHelper(deps, id, now, wake);
     const lazy = ports !== undefined && claimStart(deps, id, now);
     if (ports && lazy) {
       const { start } = await startWork(input, base, ports, lines);
@@ -4024,7 +4104,7 @@ async function preInvocation(input, original, lines = [], ports, wake) {
     const viaHelper = !own && await deps.heldToken?.(id) !== undefined;
     const hasToken = own || viaHelper;
     if (!hasToken && !hasOwed(readRuntime(deps.dataDir, id)))
-      return injectSteps(lines.join(`
+      return injectSteps((await withSaid(lines, saying)).join(`
 `));
     const taken = takeOwed(deps, input, now, hasToken);
     if (taken.lost !== undefined)
@@ -4048,10 +4128,10 @@ async function preInvocation(input, original, lines = [], ports, wake) {
       if ((outcome.kind === "wake" || outcome.kind === "quiet") && outcome.toolsUpdate !== undefined)
         lines.push(`HarnessIM: ${outcome.toolsUpdate}`);
     }
-    return injectSteps(lines.join(`
+    return injectSteps((await withSaid(lines, saying)).join(`
 `));
   } catch {
-    return injectSteps(lines.join(`
+    return injectSteps((await withSaid(lines, saying)).join(`
 `));
   }
 }
