@@ -982,7 +982,7 @@ function pidAlive(pid) {
   }
 }
 
-var VERSION2 = "0.4.2";
+var VERSION2 = "0.4.3";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -1824,10 +1824,34 @@ function findAgyAncestor(start, readProc) {
   }
   return;
 }
-function agyAlive(pid, readProc) {
+function procSourceOf(read) {
+  return {
+    platform: process.platform,
+    source: "proc",
+    name: (pid) => read(`/proc/${pid}/comm`)?.trim() ?? null
+  };
+}
+function asSource(source) {
+  return typeof source === "function" ? procSourceOf(source) : source;
+}
+function imageName(raw) {
+  const base = raw.trim().split(/[\\/]/).pop() ?? "";
+  return base.toLowerCase().replace(/\.exe$/, "");
+}
+function agyVerdict(pid, from) {
+  const source = asSource(from);
+  const named = { platform: source.platform, source: source.source };
   if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 1)
-    return false;
-  return readProc(`/proc/${pid}/comm`)?.trim() === "agy";
+    return { alive: false, ...named };
+  const name = source.name(pid);
+  if (name === undefined)
+    return { alive: true, ...named };
+  if (name === null)
+    return { alive: false, ...named };
+  return { alive: imageName(name) === "agy", ...named };
+}
+function agyAlive(pid, from) {
+  return agyVerdict(pid, from).alive;
 }
 async function typeWake(options) {
   const { agyPid, text, ports, readProc, socketOk, earlier } = options;
@@ -1835,8 +1859,9 @@ async function typeWake(options) {
     trace(ports, "refused text");
     return false;
   }
-  if (!agyAlive(agyPid, readProc) || agyPid === undefined) {
-    trace(ports, "refused agy_not_alive");
+  const verdict = agyVerdict(agyPid, readProc);
+  if (!verdict.alive || agyPid === undefined) {
+    trace(ports, `refused agy_not_alive platform=${verdict.platform} source=${verdict.source}`);
     return false;
   }
   const target = await findPane(agyPid, ports.run, socketOk);
@@ -2111,6 +2136,170 @@ function relayTrace(dataDir, id, now) {
   });
 }
 
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { win32 } from "node:path";
+var PROC_PATH = /^\/proc\/(\d+)\/(comm|stat)$/;
+function windowsWalkProc(table = { parentPid, processName }) {
+  return (path) => {
+    const found = PROC_PATH.exec(path);
+    if (!found)
+      return;
+    const pid = Number(found[1]);
+    const name = table.processName(pid)?.toLowerCase().replace(/\.exe$/, "");
+    if (name === undefined)
+      return;
+    if (found[2] === "comm")
+      return name;
+    const parent = table.parentPid(pid);
+    return parent === undefined ? undefined : `${pid} (${name}) S ${parent}`;
+  };
+}
+function windowsAliveProc(alive = pidAlive2) {
+  return (path) => {
+    const found = PROC_PATH.exec(path);
+    if (!found || found[2] !== "comm")
+      return;
+    return alive(Number(found[1])) ? "agy" : undefined;
+  };
+}
+var PS_TIMEOUT_MS = 1000;
+var PS_BUDGET_MS = 2500;
+var PS_OUTPUT_MAX = 64 * 1024;
+var PS_WINDOW_MS = 1e4;
+var psSpentMs = 0;
+var psWindowStart = 0;
+function psBinary() {
+  return existsSync2("/bin/ps") ? "/bin/ps" : "ps";
+}
+var realPs = (args) => {
+  const began = Date.now();
+  if (began - psWindowStart > PS_WINDOW_MS) {
+    psWindowStart = began;
+    psSpentMs = 0;
+  }
+  if (psSpentMs >= PS_BUDGET_MS)
+    return;
+  try {
+    return execFileSync2(psBinary(), args, {
+      encoding: "utf8",
+      timeout: PS_TIMEOUT_MS,
+      maxBuffer: PS_OUTPUT_MAX,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+  } catch (error) {
+    const failed = error;
+    return failed.status === 1 && String(failed.stdout ?? "").trim() === "" ? null : undefined;
+  } finally {
+    psSpentMs += Date.now() - began;
+  }
+};
+var PS_ROW = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/;
+function macWalkProc(run = realPs) {
+  const rows = new Map;
+  return (path) => {
+    const found = PROC_PATH.exec(path);
+    if (!found)
+      return;
+    const pid = Number(found[1]);
+    if (!rows.has(pid)) {
+      const out = run(["-o", "pid=,ppid=,comm=", "-p", String(pid)]);
+      rows.set(pid, out ?? undefined);
+    }
+    const row = PS_ROW.exec(rows.get(pid) ?? "");
+    if (!row)
+      return;
+    const name = imageName(row[3] ?? "");
+    return found[2] === "comm" ? name : `${pid} (${name}) S ${row[2]}`;
+  };
+}
+function linuxSource(read = readProcFile) {
+  return {
+    platform: "linux",
+    source: "proc",
+    name: (pid) => {
+      const comm = read(`/proc/${pid}/comm`);
+      if (comm !== undefined)
+        return comm.trim();
+      return read("/proc/self/comm") === undefined ? undefined : null;
+    }
+  };
+}
+function windowsSource(alive = pidAlive2, nameOf = processName) {
+  return {
+    platform: "win32",
+    source: "winproc",
+    name: (pid) => alive(pid) ? nameOf(pid) : null
+  };
+}
+function psSource(run = realPs) {
+  return {
+    platform: "darwin",
+    source: "ps",
+    name: (pid) => {
+      const out = run(["-p", String(pid), "-o", "comm="]);
+      if (out === undefined)
+        return;
+      const text = out === null ? "" : out.trim();
+      return text === "" ? null : imageName(text);
+    }
+  };
+}
+function walkProc(platform = process.platform) {
+  if (platform === "win32")
+    return windowsWalkProc();
+  return platform === "darwin" ? macWalkProc() : readProcFile;
+}
+function aliveSource(platform = process.platform) {
+  if (platform === "win32")
+    return windowsSource();
+  if (platform === "darwin")
+    return psSource();
+  if (platform === "linux")
+    return linuxSource();
+  return { platform, source: "none", name: () => {
+    return;
+  } };
+}
+function aliveProc(platform = process.platform) {
+  return platform === "win32" ? windowsAliveProc() : readProcFile;
+}
+var LAUNCH_TIMEOUT_MS = 20000;
+var DETACHED_PROCESS = 8;
+var LAUNCH_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$vars = [string[]]@([Environment]::GetEnvironmentVariables().GetEnumerator() | Where-Object { -not $_.Key.StartsWith('=') } | ForEach-Object { $_.Key + '=' + $_.Value })",
+  `$startup = New-CimInstance -CimClass (Get-CimClass -ClassName Win32_ProcessStartup) -ClientOnly -Property @{ CreateFlags = [uint32]${DETACHED_PROCESS}; EnvironmentVariables = $vars }`,
+  "$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:HARNESSIM_AGY_LAUNCH_LINE; CurrentDirectory = $env:HARNESSIM_AGY_LAUNCH_CWD; ProcessStartupInformation = $startup }",
+  "if ($made.ReturnValue -ne 0) { exit 1 }",
+  "[Console]::Out.Write($made.ProcessId)"
+].join("; ");
+var runPowershell = (bin, args, env) => execFileSync2(bin, args, {
+  cwd: homedir2(),
+  env,
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", "ignore"],
+  windowsHide: true,
+  timeout: LAUNCH_TIMEOUT_MS
+});
+function spawnOutsideJob(file, id, env, run = runPowershell, node = process.execPath, home = homedir2()) {
+  const childEnv = {};
+  for (const [key, value] of Object.entries(env))
+    if (key.toLowerCase() !== "psmodulepath")
+      childEnv[key] = value;
+  childEnv.HARNESSIM_AGY_LAUNCH_LINE = `"${node}" "${file}" ${id}`;
+  childEnv.HARNESSIM_AGY_LAUNCH_CWD = home;
+  try {
+    const bin = win32.join(env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const pid = Number(run(bin, ["-NoProfile", "-NonInteractive", "-Command", LAUNCH_SCRIPT], childEnv).trim());
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+  } catch {
+    return;
+  }
+}
+
 import { spawn as spawn3 } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 import {
@@ -2122,7 +2311,7 @@ import {
   statSync as statSync2
 } from "node:fs";
 import { createConnection } from "node:net";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { delimiter, isAbsolute as isAbsolute3, join as join8 } from "node:path";
 
 function wakeNotice(identity, waiting) {
@@ -2930,7 +3119,7 @@ function realEndpointSeams(env = process.env) {
   return {
     env,
     platform: process.platform,
-    home: env["HOME"] ?? env["USERPROFILE"] ?? homedir2(),
+    home: env["HOME"] ?? env["USERPROFILE"] ?? homedir3(),
     ...typeof process.getuid === "function" ? { uid: process.getuid() } : {},
     readFile: readPrivateFile,
     startOf: (pid) => startEpoch(pid),
@@ -3127,6 +3316,7 @@ if (id && Number.isSafeInteger(agyPid) && agyPid > 1) {
   process.on("SIGTERM", () => controller.abort());
   process.on("SIGINT", () => controller.abort());
   const dataDir = dataDirectory();
+  const source = aliveSource();
   try {
     await relayMain({
       deps: agyDeps(withHeld({ env: process.env, dataDir, cwd: process.cwd() }, { cli: realWakeCli(process.env), raw: "" })),
@@ -3136,7 +3326,7 @@ if (id && Number.isSafeInteger(agyPid) && agyPid > 1) {
         ...realPorts(controller.signal, () => {}),
         trace: relayTrace(dataDir, id, Date.now)
       },
-      agyAlive: () => agyAlive(agyPid, readProcFile)
+      agyAlive: () => agyAlive(agyPid, source)
     });
   } catch {}
 }
