@@ -53,7 +53,7 @@
           {
             "type": "command",
             "command": "node ./scripts/hook.mjs post-tool",
-            "timeout": 5
+            "timeout": 20
           }
         ]
       },

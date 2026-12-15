@@ -512,9 +512,13 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.40";
+var VERSION = "0.17.2";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+async function heldWake(deps, sessionId) {
+  const token = await deps.heldToken?.(sessionId);
+  return token === undefined ? undefined : { token };
+}
 function loadDepsConfig(deps) {
   return loadConfig(deps.env);
 }
@@ -650,7 +654,7 @@ function identityLostNotice(identity) {
 }
 function takenOverNotice(identity) {
   const arg = rebindArgument(identity);
-  const rule = "this agent name is now held by a newer session; STOP using it; tell your person; do not bind it again unless they ask.";
+  const rule = "this agent name is now held by a newer session; STOP using it; tell your operator; do not bind it again unless they ask.";
   return arg === undefined ? `HarnessIM: ${rule}` : `HarnessIM: @${arg} was taken over: ${rule}`;
 }
 function lostNoticeOf(state) {
@@ -1030,6 +1034,11 @@ function envCandidates(deps) {
 async function checkWake(deps, sessionId, tier, timeoutMs, signal, wait = 0) {
   const at = new Date(deps.now?.() ?? Date.now());
   let state = loadState(deps.dataDir, sessionId, at);
+  if (!state.wake && deps.heldToken) {
+    const held = await deps.heldToken(sessionId);
+    if (held !== undefined)
+      return checkHeld(deps, sessionId, state, held, tier, timeoutMs, signal, wait);
+  }
   if (!state.wake) {
     const recovered = recoverBinding(deps.dataDir, sessionId, envCandidates(deps), at);
     if (recovered.kind === "lost")
@@ -1076,6 +1085,40 @@ async function checkWake(deps, sessionId, tier, timeoutMs, signal, wait = 0) {
   if (!claimWake(deps.dataDir, sessionId, wake.token, { new: answer.new, since: answer.since }, tier)) {
     return { kind: "quiet", ...held, ...tools };
   }
+  const waiting = deps.channelEvents?.() === true ? withoutChannelCovered(answer.waiting) : answer.waiting;
+  if (waiting === null)
+    return { kind: "quiet", ...held, ...tools };
+  return {
+    kind: "wake",
+    notice: wakeNotice(state.identity, waiting),
+    ...held,
+    ...tools
+  };
+}
+async function checkHeld(deps, sessionId, state, token, tier, timeoutMs, signal, wait) {
+  const nowMs = deps.now?.() ?? Date.now();
+  let answer;
+  try {
+    answer = await wakeClient(deps).check(`${loadDepsConfig(deps).baseUrl}/wake`, token, state.heldSince ?? null, timeoutMs, signal, wait);
+  } catch (error) {
+    if (isRefusal(error) || isTakenOver(error))
+      return { kind: "quiet" };
+    throw error;
+  }
+  noteWakeAnswered(deps, sessionId, tier, nowMs);
+  const held = answer.held === true ? { held: true } : {};
+  const toolsLine = answer.toolsUpdate === undefined ? undefined : claimToolsUpdate(deps.dataDir, sessionId, answer.toolsUpdate, new Date(nowMs));
+  const tools = toolsLine === undefined ? {} : { toolsUpdate: toolsLine };
+  const deliver = updateState(deps.dataDir, sessionId, (current) => {
+    const before = current.heldSince ?? null;
+    current.heldSince = answer.since;
+    const yes = answer.new && answer.since !== before;
+    if (yes)
+      current.lastTier = tier;
+    return yes;
+  }, new Date(nowMs));
+  if (!deliver)
+    return { kind: "quiet", ...held, ...tools };
   const waiting = deps.channelEvents?.() === true ? withoutChannelCovered(answer.waiting) : answer.waiting;
   if (waiting === null)
     return { kind: "quiet", ...held, ...tools };
@@ -1190,7 +1233,7 @@ function abortableSleep(ms, signal) {
 import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join as join4 } from "node:path";
-var VERSION2 = "0.3.25";
+var VERSION2 = "0.4.1";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -2178,6 +2221,18 @@ function rewriteCommand(runtime, launcher, original, platform = process.platform
     return;
   return `${windows ? "& " : ""}${run} ${file} ; ${original}`;
 }
+var ARM_KEY = /^antigravity:[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
+function rewriteArmCommand(program, key, original, platform = process.platform) {
+  const windows = platform === "win32";
+  if (!(windows ? win322.isAbsolute(program) : isAbsolute2(program)))
+    return;
+  if (!ARM_KEY.test(key))
+    return;
+  const run = (windows ? powershellQuote : shellQuote)(program);
+  if (run === undefined)
+    return;
+  return `${windows ? "& " : ""}${run} wait --session ${key} --arm ; ${original}`;
+}
 function hookAgyPid(hook) {
   const { input, dataDir, walk, live } = hook;
   if ((hook.platform ?? process.platform) !== "win32")
@@ -2201,6 +2256,27 @@ function hookAgyPid(hook) {
     return;
   }
 }
+function armRewrite(input, context, original, arm) {
+  if (arm.kind !== "live")
+    return "{}";
+  const rewritten = rewriteArmCommand(arm.program, arm.key, original, context.platform);
+  if (rewritten === undefined)
+    return "{}";
+  const now = context.now ?? Date.now();
+  let claimed = false;
+  changeRuntime(context.dataDir, input.conversationId, (value) => {
+    if (value.armClaimAt !== undefined && now - value.armClaimAt < RELAUNCH_MS)
+      return;
+    value.armClaimAt = now;
+    claimed = true;
+  });
+  if (!claimed)
+    return "{}";
+  return JSON.stringify({
+    decision: "allow",
+    overwrite: { CommandLine: rewritten }
+  });
+}
 function shellRewrite(input, context) {
   try {
     if (!input || input.toolName !== SHELL_TOOL)
@@ -2209,6 +2285,8 @@ function shellRewrite(input, context) {
     if (typeof original !== "string" || original.trim() === "")
       return "{}";
     const { dataDir, agyPid, live } = context;
+    if (context.arm !== undefined)
+      return armRewrite(input, context, original, context.arm);
     if (agyPid === undefined)
       return "{}";
     const rewritten = rewriteCommand(context.runtime, context.launcher, original, context.platform);
