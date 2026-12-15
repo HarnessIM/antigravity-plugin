@@ -1329,7 +1329,7 @@ function modelNotice(input) {
 import { lstatSync, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join as join4 } from "node:path";
-var VERSION2 = "0.4.3";
+var VERSION2 = "0.4.4";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -1403,6 +1403,9 @@ function agyDeps(deps) {
 }
 function hasAgentEnv(env) {
   return Boolean(env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN);
+}
+function missingAgentEnv(env) {
+  return ["ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"].filter((name) => !env[name]);
 }
 var SEND_TEXT_MAX = 500;
 function sendCommand(env, id, text) {
@@ -1764,6 +1767,33 @@ function logLine(dataDir, now, fields) {
       decision: "none",
       plugin_version: VERSION2
     });
+  } catch {}
+}
+var NAME_ONLY = /^[A-Za-z0-9_]{1,40}$/;
+function errorClass(error) {
+  const name = error?.constructor?.name;
+  return typeof name === "string" && NAME_ONLY.test(name) ? name : "Error";
+}
+function logLaunchTrace(dataDir, now, session, reason, platform, detail = {}) {
+  try {
+    const line = {
+      at: new Date(now).toISOString(),
+      event: "LaunchTrace",
+      session: session ?? "none",
+      from_subagent: false,
+      had_permission_request: false,
+      bound: false,
+      status: reason,
+      decision: "none",
+      plugin_version: VERSION2,
+      reason,
+      platform,
+      ...detail.missing === undefined ? {} : { missing: detail.missing },
+      ...detail.check === undefined ? {} : { check: detail.check },
+      ...detail.pid === undefined ? {} : { pid: detail.pid },
+      ...detail.error === undefined ? {} : { error: detail.error }
+    };
+    appendWaitingLog(dataDir, line);
   } catch {}
 }
 function toolOf(input) {
@@ -3211,24 +3241,30 @@ function realExePorts() {
     }
   };
 }
-function namedAgy(path, platform) {
-  return platform === "win32" ? win322.isAbsolute(path) && win322.basename(path).toLowerCase() === "agy.exe" : isAbsolute3(path) && basename3(path) === "agy";
-}
-function validExe(path, ports) {
-  if (!path || CONTROL2.test(path))
-    return false;
-  if (!namedAgy(path, ports.platform ?? process.platform))
-    return false;
+function exeFailure(path, ports) {
+  if (!path)
+    return "unset";
+  if (CONTROL2.test(path))
+    return "control_char";
+  const windows = (ports.platform ?? process.platform) === "win32";
+  if (!(windows ? win322.isAbsolute(path) : isAbsolute3(path)))
+    return "not_absolute";
+  const name = windows ? win322.basename(path).toLowerCase() : basename3(path);
+  if (name !== (windows ? "agy.exe" : "agy"))
+    return "wrong_name";
   try {
     const found = ports.stat(path);
     if (!found.isFile)
-      return false;
-    if (found.uid !== ports.uid && found.uid !== 0)
-      return false;
-    return ports.executable(path);
+      return "not_file";
+    if (!windows && found.uid !== ports.uid && found.uid !== 0)
+      return "wrong_owner";
+    return ports.executable(path) ? undefined : "not_executable";
   } catch {
-    return false;
+    return "stat_failed";
   }
+}
+function validExe(path, ports) {
+  return exeFailure(path, ports) === undefined;
 }
 function spawnSidecar(file, id, agyPid, env, platform = process.platform) {
   const childEnv = {
@@ -3251,15 +3287,41 @@ function spawnSidecar(file, id, agyPid, env, platform = process.platform) {
 function launchSidecar(options) {
   const { env, dataDir } = options;
   const id = conversationId(env.ANTIGRAVITY_CONVERSATION_ID);
-  const agyPid = findAgyAncestor(options.pid, options.readProc);
+  const platform = options.platform ?? process.platform;
+  const trace = (reason, detail) => logLaunchTrace(dataDir, Date.now(), id, reason, platform, detail);
   let started = false;
   let tried = false;
   try {
-    if (id && agyPid !== undefined && hasAgentEnv(env) && validExe(env.ANTIGRAVITY_AGENTAPI_EXE, options.exe) && !agySidecarLive(dataDir, agyPid, options.live)) {
-      tried = true;
-      started = (options.spawnIt ?? spawnSidecar)(options.file, id, agyPid, env) !== undefined;
+    if (options.dataDirFound === false)
+      trace("no_data_dir");
+    const agyPid = findAgyAncestor(options.pid, options.readProc);
+    if (!id)
+      trace("no_conversation");
+    else if (agyPid === undefined)
+      trace("no_agy_ancestor");
+    else if (!hasAgentEnv(env))
+      trace("no_agent_env", { missing: missingAgentEnv(env) });
+    else {
+      const check = exeFailure(env.ANTIGRAVITY_AGENTAPI_EXE, options.exe);
+      if (check !== undefined)
+        trace("bad_exe", { check });
+      else if (agySidecarLive(dataDir, agyPid, options.live))
+        trace("sidecar_live");
+      else {
+        tried = true;
+        const pid = (options.spawnIt ?? spawnSidecar)(options.file, id, agyPid, env);
+        started = pid !== undefined;
+        if (pid === undefined)
+          trace("spawn_failed", { error: "NoPid" });
+        else
+          trace("spawned", { pid });
+      }
     }
-  } catch {}
+  } catch (error) {
+    trace(tried ? "spawn_failed" : "launch_error", {
+      error: errorClass(error)
+    });
+  }
   if (!started && !tried && id) {
     try {
       changeRuntime(dataDir, id, (value) => {

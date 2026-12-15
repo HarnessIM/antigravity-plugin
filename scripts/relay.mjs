@@ -982,7 +982,7 @@ function pidAlive(pid) {
   }
 }
 
-var VERSION2 = "0.4.3";
+var VERSION2 = "0.4.4";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || defaultDataDirectory();
@@ -1057,6 +1057,9 @@ function agyDeps(deps) {
 function hasAgentEnv(env) {
   return Boolean(env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN);
 }
+function missingAgentEnv(env) {
+  return ["ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"].filter((name) => !env[name]);
+}
 var SEND_TEXT_MAX = 500;
 function sendCommand(env, id, text) {
   const line = oneLine(text, SEND_TEXT_MAX);
@@ -1085,6 +1088,33 @@ function logLine(dataDir, now, fields) {
       decision: "none",
       plugin_version: VERSION2
     });
+  } catch {}
+}
+var NAME_ONLY = /^[A-Za-z0-9_]{1,40}$/;
+function errorClass(error) {
+  const name = error?.constructor?.name;
+  return typeof name === "string" && NAME_ONLY.test(name) ? name : "Error";
+}
+function logLaunchTrace(dataDir, now, session, reason, platform, detail = {}) {
+  try {
+    const line = {
+      at: new Date(now).toISOString(),
+      event: "LaunchTrace",
+      session: session ?? "none",
+      from_subagent: false,
+      had_permission_request: false,
+      bound: false,
+      status: reason,
+      decision: "none",
+      plugin_version: VERSION2,
+      reason,
+      platform,
+      ...detail.missing === undefined ? {} : { missing: detail.missing },
+      ...detail.check === undefined ? {} : { check: detail.check },
+      ...detail.pid === undefined ? {} : { pid: detail.pid },
+      ...detail.error === undefined ? {} : { error: detail.error }
+    };
+    appendWaitingLog(dataDir, line);
   } catch {}
 }
 function toolOf(input) {
