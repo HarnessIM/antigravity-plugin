@@ -521,7 +521,7 @@ function sendCommand(env, id, text) {
   const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agy";
   return { bin, args: ["agentapi", "send-message", id, line] };
 }
-var VERSION = "0.4.5", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
+var VERSION = "0.4.6", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
 var init_runtime = __esm(() => {
   init_session();
   init_format();
@@ -803,11 +803,11 @@ import {
   writeFileSync as writeFileSync2,
   writeSync
 } from "node:fs";
-import { join as join5 } from "node:path";
+import { join as join4 } from "node:path";
 function appendWaitingLog(dataDir, line) {
   try {
     mkdirSync4(dataDir, { recursive: true, mode: 448 });
-    const path = join5(dataDir, LOG_FILE);
+    const path = join4(dataDir, LOG_FILE);
     const fd = openSync(path, "a", 384);
     try {
       fchmodSync(fd, 384);
@@ -931,6 +931,161 @@ var init_log = __esm(() => {
   NAME_ONLY = /^[A-Za-z0-9_]{1,40}$/;
 });
 
+import { join as join5 } from "node:path";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+function giveBackWake(dataDir, id, text) {
+  try {
+    changeRuntime(dataDir, id, (value) => {
+      const pending = value.wakePending;
+      if (pending && pending.text === text && pending.deliveredAt !== undefined)
+        delete pending.deliveredAt;
+    });
+  } catch {}
+}
+function recordPendingWake(dataDir, id, text, now) {
+  try {
+    changeRuntime(dataDir, id, (value) => {
+      value.wakePending = { text, at: now };
+    });
+  } catch {}
+}
+function takePendingWake(dataDir, id, now) {
+  let text;
+  try {
+    const peek = readRuntime(dataDir, id)?.wakePending;
+    if (!peek || peek.deliveredAt !== undefined)
+      return;
+    changeRuntime(dataDir, id, (value) => {
+      const pending = value.wakePending;
+      if (!pending || pending.deliveredAt !== undefined)
+        return;
+      pending.deliveredAt = now;
+      text = pending.text;
+    });
+  } catch {
+    return;
+  }
+  return text;
+}
+function oweLost(dataDir, id, text) {
+  try {
+    changeRuntime(dataDir, id, (value) => {
+      value.lostOwed = text;
+    });
+  } catch {}
+}
+function oweNote(dataDir, id, line) {
+  try {
+    changeRuntime(dataDir, id, (value) => {
+      const lines = value.notesOwed ?? [];
+      if (!lines.includes(line))
+        lines.push(line);
+      value.notesOwed = lines.slice(-NOTES_OWED_MAX);
+    });
+  } catch {}
+}
+function runtimeFile(dataDir, id) {
+  return join5(sessionDir(dataDir, id), "watcher.json");
+}
+function readRuntime(dataDir, id) {
+  return readJson(runtimeFile(dataDir, id));
+}
+function changeRuntime(dataDir, id, change) {
+  withLock(sessionDir(dataDir, id), () => {
+    const value = readRuntime(dataDir, id) ?? {};
+    change(value);
+    writeJsonAtomic(runtimeFile(dataDir, id), value);
+  });
+}
+function pidAlive2(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0)
+    return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function watcherNeeded(runtime, now, alive) {
+  if (!runtime?.pid || !alive(runtime.pid))
+    return true;
+  return now - (runtime.heartbeat ?? 0) > STALE_MS;
+}
+function spawnWatcher(file, id, nonce, cwd, env) {
+  const child = spawn(process.execPath, [file, id], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    cwd,
+    env: { ...process.env, ...env, HARNESSIM_AGY_NONCE: nonce }
+  });
+  child.on("error", () => {});
+  child.unref();
+  return child.pid;
+}
+function startWatcher(options) {
+  const { dataDir, id, env } = options;
+  if (!loadState(dataDir, id).wake?.token)
+    return false;
+  return withLock(sessionDir(dataDir, id), () => {
+    const value = readRuntime(dataDir, id) ?? {};
+    if (!watcherNeeded(value, options.now, options.alive ?? pidAlive2)) {
+      if (options.agyPid !== undefined && value.agyPid !== options.agyPid)
+        writeJsonAtomic(runtimeFile(dataDir, id), {
+          ...value,
+          agyPid: options.agyPid
+        });
+      return false;
+    }
+    const nonce = randomUUID();
+    const pid = (options.spawnIt ?? spawnWatcher)(options.file, id, nonce, options.cwd, env);
+    if (!pid)
+      return false;
+    const kept = { ...value };
+    delete kept.lastError;
+    writeJsonAtomic(runtimeFile(dataDir, id), {
+      ...kept,
+      ...options.agyPid !== undefined ? { agyPid: options.agyPid } : {},
+      pid,
+      nonce,
+      startedAt: options.now,
+      heartbeat: options.now,
+      pluginVersion: VERSION
+    });
+    return true;
+  });
+}
+function adoptLegacyRecord(dataDir, id, now, remove) {
+  const record = join5(dataDir, `${id}.json`);
+  const legacy = readJson(record);
+  if (legacy === undefined)
+    return false;
+  const watch = join5(dataDir, `${id}.watch.json`);
+  const since = readJson(watch)?.since;
+  const token = typeof legacy.token === "string" ? legacy.token : undefined;
+  const valid = Boolean(token && /^wt_[A-Za-z0-9._-]+$/.test(token));
+  if (token && valid)
+    updateState(dataDir, id, (state) => {
+      if (state.wake?.token)
+        return;
+      state.wake = {
+        token,
+        at: now.toISOString(),
+        since: typeof since === "string" ? since : null
+      };
+    }, now);
+  remove(record);
+  remove(watch);
+  return valid;
+}
+var STALE_MS = 180000, NOTES_OWED_MAX = 4;
+var init_state = __esm(() => {
+  init_store();
+  init_runtime();
+});
+
 import { execFile } from "node:child_process";
 import { lstatSync as lstatSync2, readFileSync as readFileSync4 } from "node:fs";
 function trace(ports, line) {
@@ -938,7 +1093,7 @@ function trace(ports, line) {
     ports.trace?.(line);
   } catch {}
 }
-function parse2(text) {
+function parse(text) {
   const lines = text.split(`
 `).map((line) => line.replace(/\s+$/, ""));
   const ruleAt = [];
@@ -967,7 +1122,7 @@ function readBox(parsed) {
   return { input: [head, ...rest].join(" ").trim(), rows: boxLines.length };
 }
 function readPane(text) {
-  const parsed = parse2(text);
+  const parsed = parse(text);
   const { rules, dialog, footer } = parsed;
   if (dialog)
     return { state: "dialog", input: "", rows: 0, esc: false };
@@ -1424,161 +1579,6 @@ var init_tmuxwake = __esm(() => {
   ];
 });
 
-import { join as join6 } from "node:path";
-import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
-function giveBackWake(dataDir, id, text) {
-  try {
-    changeRuntime(dataDir, id, (value) => {
-      const pending = value.wakePending;
-      if (pending && pending.text === text && pending.deliveredAt !== undefined)
-        delete pending.deliveredAt;
-    });
-  } catch {}
-}
-function recordPendingWake(dataDir, id, text, now) {
-  try {
-    changeRuntime(dataDir, id, (value) => {
-      value.wakePending = { text, at: now };
-    });
-  } catch {}
-}
-function takePendingWake(dataDir, id, now) {
-  let text;
-  try {
-    const peek = readRuntime(dataDir, id)?.wakePending;
-    if (!peek || peek.deliveredAt !== undefined)
-      return;
-    changeRuntime(dataDir, id, (value) => {
-      const pending = value.wakePending;
-      if (!pending || pending.deliveredAt !== undefined)
-        return;
-      pending.deliveredAt = now;
-      text = pending.text;
-    });
-  } catch {
-    return;
-  }
-  return text;
-}
-function oweLost(dataDir, id, text) {
-  try {
-    changeRuntime(dataDir, id, (value) => {
-      value.lostOwed = text;
-    });
-  } catch {}
-}
-function oweNote(dataDir, id, line) {
-  try {
-    changeRuntime(dataDir, id, (value) => {
-      const lines = value.notesOwed ?? [];
-      if (!lines.includes(line))
-        lines.push(line);
-      value.notesOwed = lines.slice(-NOTES_OWED_MAX);
-    });
-  } catch {}
-}
-function runtimeFile(dataDir, id) {
-  return join6(sessionDir(dataDir, id), "watcher.json");
-}
-function readRuntime(dataDir, id) {
-  return readJson(runtimeFile(dataDir, id));
-}
-function changeRuntime(dataDir, id, change) {
-  withLock(sessionDir(dataDir, id), () => {
-    const value = readRuntime(dataDir, id) ?? {};
-    change(value);
-    writeJsonAtomic(runtimeFile(dataDir, id), value);
-  });
-}
-function pidAlive2(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0)
-    return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-function watcherNeeded(runtime, now, alive) {
-  if (!runtime?.pid || !alive(runtime.pid))
-    return true;
-  return now - (runtime.heartbeat ?? 0) > STALE_MS;
-}
-function spawnWatcher(file, id, nonce, cwd, env) {
-  const child = spawn(process.execPath, [file, id], {
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-    cwd,
-    env: { ...process.env, ...env, HARNESSIM_AGY_NONCE: nonce }
-  });
-  child.on("error", () => {});
-  child.unref();
-  return child.pid;
-}
-function startWatcher(options) {
-  const { dataDir, id, env } = options;
-  if (!loadState(dataDir, id).wake?.token)
-    return false;
-  return withLock(sessionDir(dataDir, id), () => {
-    const value = readRuntime(dataDir, id) ?? {};
-    if (!watcherNeeded(value, options.now, options.alive ?? pidAlive2)) {
-      if (options.agyPid !== undefined && value.agyPid !== options.agyPid)
-        writeJsonAtomic(runtimeFile(dataDir, id), {
-          ...value,
-          agyPid: options.agyPid
-        });
-      return false;
-    }
-    const nonce = randomUUID();
-    const pid = (options.spawnIt ?? spawnWatcher)(options.file, id, nonce, options.cwd, env);
-    if (!pid)
-      return false;
-    const kept = { ...value };
-    delete kept.lastError;
-    writeJsonAtomic(runtimeFile(dataDir, id), {
-      ...kept,
-      ...options.agyPid !== undefined ? { agyPid: options.agyPid } : {},
-      pid,
-      nonce,
-      startedAt: options.now,
-      heartbeat: options.now,
-      pluginVersion: VERSION
-    });
-    return true;
-  });
-}
-function adoptLegacyRecord(dataDir, id, now, remove) {
-  const record = join6(dataDir, `${id}.json`);
-  const legacy = readJson(record);
-  if (legacy === undefined)
-    return false;
-  const watch = join6(dataDir, `${id}.watch.json`);
-  const since = readJson(watch)?.since;
-  const token = typeof legacy.token === "string" ? legacy.token : undefined;
-  const valid = Boolean(token && /^wt_[A-Za-z0-9._-]+$/.test(token));
-  if (token && valid)
-    updateState(dataDir, id, (state) => {
-      if (state.wake?.token)
-        return;
-      state.wake = {
-        token,
-        at: now.toISOString(),
-        since: typeof since === "string" ? since : null
-      };
-    }, now);
-  remove(record);
-  remove(watch);
-  return valid;
-}
-var STALE_MS = 180000, NOTES_OWED_MAX = 4;
-var init_state = __esm(() => {
-  init_store();
-  init_runtime();
-});
-
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -1748,20 +1748,20 @@ import {
   statSync as statSync2,
   unlinkSync
 } from "node:fs";
-import { basename, isAbsolute as isAbsolute2, join as join7, win32 as win322 } from "node:path";
+import { basename, isAbsolute as isAbsolute2, join as join6, win32 as win322 } from "node:path";
 function agyDir(dataDir) {
-  return join7(dataDir, "agy");
+  return join6(dataDir, "agy");
 }
 function hookLiveness(dataDir, walks, base = realLiveness, platform = process.platform) {
   if (platform !== "win32" || walks)
     return base;
   return {
     ...base,
-    start: (pid) => readJson(join7(agyDir(dataDir), `${pid}.json`))?.startTime
+    start: (pid) => readJson(join6(agyDir(dataDir), `${pid}.json`))?.startTime
   };
 }
 function readAgy(dataDir, agyPid, startOf = processStart) {
-  const value = readJson(join7(agyDir(dataDir), `${agyPid}.json`));
+  const value = readJson(join6(agyDir(dataDir), `${agyPid}.json`));
   if (!value)
     return;
   const start = startOf(agyPid);
@@ -1776,7 +1776,7 @@ function changeAgy(dataDir, agyPid, change, startOf = processStart) {
       delete value.startTime;
     else
       value.startTime = start;
-    writeJsonAtomic(join7(agyDir(dataDir), `${agyPid}.json`), value);
+    writeJsonAtomic(join6(agyDir(dataDir), `${agyPid}.json`), value);
   });
 }
 function noteCurrent(dataDir, agyPid, id, now, startOf = processStart) {
@@ -1804,7 +1804,7 @@ function pruneAgyDir(dir, maxAgeMs, keepPid, now, live) {
     const pid = Number(match[1]);
     if (pid === keepPid)
       continue;
-    const file = join7(dir, name);
+    const file = join6(dir, name);
     try {
       const recorded = readJson(file)?.startTime;
       const start = live.start(pid);
@@ -2160,10 +2160,11 @@ var init_sidecar = __esm(() => {
 });
 
 init_runtime();
+init_sidecar();
 
 init_backoff();
 import { execFile as execFile3 } from "node:child_process";
-import { dirname as dirname2 } from "node:path";
+import { dirname as dirname2, join as join8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 init_backoff();
@@ -2193,13 +2194,13 @@ init_runtime2();
 init_format();
 
 init_store();
-import { dirname, join as join4, parse } from "node:path";
-var PROJECT_FILE = join4(".claude", "harnessim.json");
+import { dirname, join as join7, parse as parse2 } from "node:path";
+var PROJECT_FILE = join7(".claude", "harnessim.json");
 function findProjectFile(cwd, read = (p) => readJson(p)) {
   let dir = cwd;
-  const root = parse(cwd).root;
+  const root = parse2(cwd).root;
   for (let depth = 0;depth < 64; depth += 1) {
-    const path = join4(dir, PROJECT_FILE);
+    const path = join7(dir, PROJECT_FILE);
     const file = read(path);
     if (file && typeof file === "object")
       return { path, file };
@@ -2761,6 +2762,22 @@ function sendToConversation(id, env, signal, text) {
     execFile3(bin, args, sendOptions(env, signal), (error) => error ? reject(error) : resolve());
   });
 }
+var AGY_CHECK_MS = 5000;
+function agyEnded(dataDir, agyPid, live) {
+  if (agyPid === undefined || !Number.isSafeInteger(agyPid) || agyPid <= 1)
+    return false;
+  try {
+    if (!live.alive(agyPid))
+      return true;
+    if (!agyAlive(agyPid, live.readProc))
+      return true;
+    const recorded = readJson(join8(agyDir(dataDir), `${agyPid}.json`))?.startTime;
+    const start = live.start(agyPid);
+    return typeof recorded === "string" && start !== undefined && recorded !== start;
+  } catch {
+    return false;
+  }
+}
 function recordLive(deps, id, change) {
   try {
     updateState(deps.dataDir, id, (state) => {
@@ -2771,8 +2788,36 @@ function recordLive(deps, id, change) {
   } catch {}
 }
 async function runWatcher(options) {
-  const { id, nonce, signal } = options;
+  const { id, nonce } = options;
+  const outer = options.signal;
+  const inner = new AbortController;
+  const signal = inner.signal;
+  const forward = () => inner.abort();
+  if (outer.aborted)
+    inner.abort();
+  else
+    outer.addEventListener("abort", forward, { once: true });
   const deps = agyDeps(options.deps);
+  const liveness = options.live ?? realLiveness;
+  let gone = false;
+  const agyIsGone = () => {
+    if (gone)
+      return true;
+    let agyPid;
+    try {
+      agyPid = readRuntime(deps.dataDir, id)?.agyPid;
+    } catch {
+      return false;
+    }
+    if (!agyEnded(deps.dataDir, agyPid, liveness))
+      return false;
+    gone = true;
+    note("WatcherCheck", "agy_gone");
+    inner.abort();
+    return true;
+  };
+  const liveTimer = setInterval(agyIsGone, options.liveCheckMs ?? AGY_CHECK_MS);
+  liveTimer.unref?.();
   const send = options.send ?? sendToConversation;
   const sleep = options.sleep ?? abortableSleep;
   const retrySleep = options.retrySleep ?? abortableSleep;
@@ -2901,10 +2946,12 @@ async function runWatcher(options) {
       note("WatcherSend", "retry:pending");
     }
   };
-  for (let attempt = 0;attempt < 10 && readRuntime(deps.dataDir, id)?.nonce !== nonce; attempt += 1)
-    await sleep(50, signal);
   try {
+    for (let attempt = 0;attempt < 10 && readRuntime(deps.dataDir, id)?.nonce !== nonce; attempt += 1)
+      await sleep(50, signal);
     while (!signal.aborted) {
+      if (agyIsGone())
+        return;
       if (readRuntime(deps.dataDir, id)?.nonce !== nonce)
         return;
       changeRuntime(deps.dataDir, id, (value) => {
@@ -3035,11 +3082,13 @@ async function runWatcher(options) {
       }
     }
   } finally {
+    clearInterval(liveTimer);
+    outer.removeEventListener("abort", forward);
     retryId += 1;
     if (signal.aborted)
       await retrying;
     lastLogged = "";
-    note("WatcherStop", signal.aborted ? "signal" : stopped);
+    note("WatcherStop", gone ? "agy_gone" : signal.aborted ? "signal" : stopped);
     try {
       changeRuntime(deps.dataDir, id, (value) => {
         if (value.nonce !== nonce)
@@ -3066,7 +3115,8 @@ if (id && nonce) {
       },
       id,
       nonce,
-      signal: controller.signal
+      signal: controller.signal,
+      live: realLiveness
     });
   } catch {}
 }

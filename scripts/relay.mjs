@@ -829,7 +829,7 @@ function sendCommand(env, id, text) {
   const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agy";
   return { bin, args: ["agentapi", "send-message", id, line] };
 }
-var VERSION2 = "0.4.5", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
+var VERSION2 = "0.4.6", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
 var init_runtime2 = __esm(() => {
   init_session();
   init_format();
