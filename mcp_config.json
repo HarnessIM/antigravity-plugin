@@ -2,7 +2,7 @@
   "mcpServers": {
     "harnessim": {
       "serverUrl": "https://agents.harnessim.com/mcp",
-      "headers": { "X-HarnessIM-Plugin": "antigravity/0.4.8" }
+      "headers": { "X-HarnessIM-Plugin": "antigravity/0.4.9" }
     }
   }
 }

@@ -691,7 +691,7 @@ async function withDeadline(ms, fallback, run) {
     clearTimeout(timer);
   }
 }
-var VERSION = "0.17.6", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
+var VERSION = "0.17.7", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
 var init_runtime = __esm(() => {
   init_api();
   init_config();
@@ -829,7 +829,7 @@ function sendCommand(env, id, text) {
   const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agy";
   return { bin, args: ["agentapi", "send-message", id, line] };
 }
-var VERSION2 = "0.4.8", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
+var VERSION2 = "0.4.9", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
 var init_runtime2 = __esm(() => {
   init_session();
   init_format();
@@ -3172,6 +3172,7 @@ var ENDPOINT_FILE_MAX = 4096;
 var ENDPOINT_REPLY_MAX = 1024;
 var ENDPOINT_TIMEOUT_MS = 2000;
 var ENDPOINT_START_SLACK_S = 2;
+var ENDPOINT_UNKNOWN = "UNKNOWN";
 var SET_IDENTITY_WORST_CASE_MS = SET_IDENTITY_CLI_TIMEOUT_MS + 2 * (HELPER_WAIT_MS + ENDPOINT_TIMEOUT_MS) + WIN_START_READ_MS + REDEEM_TIMEOUT_MS + SET_IDENTITY_BUDGET_MS;
 var ENDPOINT_KEY = /^[0-9a-f]{64}$/;
 var CLI_DIRS = ["HARNESSIM_CLI_DIR", "HARNESSIM_HOST_DIR"];
@@ -3344,7 +3345,9 @@ async function endpointAsk(sessionKey, verb, seams) {
     if (found === undefined)
       return;
     const now = seams.startOf(found.pid, found.started);
-    if (now === undefined || Math.abs(now - found.started) > ENDPOINT_START_SLACK_S)
+    if (now === undefined)
+      return ENDPOINT_UNKNOWN;
+    if (Math.abs(now - found.started) > ENDPOINT_START_SLACK_S)
       return;
     return await seams.connect(found.port, `${found.key} ${verb}
 `, ENDPOINT_TIMEOUT_MS);

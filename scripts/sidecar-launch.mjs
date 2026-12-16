@@ -691,7 +691,7 @@ async function withDeadline(ms, fallback, run) {
     clearTimeout(timer);
   }
 }
-var VERSION = "0.17.6", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
+var VERSION = "0.17.7", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
 var init_runtime = __esm(() => {
   init_api();
   init_config();
@@ -829,7 +829,7 @@ function sendCommand(env, id, text) {
   const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agy";
   return { bin, args: ["agentapi", "send-message", id, line] };
 }
-var VERSION2 = "0.4.8", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
+var VERSION2 = "0.4.9", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
 var init_runtime2 = __esm(() => {
   init_session();
   init_format();
@@ -2340,7 +2340,7 @@ function inWindowsProfile(path, env, home) {
 import { appendFileSync, mkdirSync as mkdirSync4 } from "node:fs";
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var EARLY_VERSION = "0.4.8";
+var EARLY_VERSION = "0.4.9";
 var NAME_ONLY = /^[A-Za-z0-9_]{1,40}$/;
 function earlyErrorClass(error) {
   const name = error?.constructor?.name;
