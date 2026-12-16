@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./scripts/hook.mjs session-start",
+        "command": "node ./scripts/harnessim.mjs hook session-start",
         "timeout": 8
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node ./scripts/hook.mjs pre-invocation",
+        "command": "node ./scripts/harnessim.mjs hook pre-invocation",
         "timeout": 8
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./scripts/hook.mjs pre-tool",
+            "command": "node ./scripts/harnessim.mjs hook pre-tool",
             "timeout": 10
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./scripts/hook.mjs pre-tool",
+            "command": "node ./scripts/harnessim.mjs hook pre-tool",
             "timeout": 10
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./scripts/hook.mjs pre-tool",
+            "command": "node ./scripts/harnessim.mjs hook pre-tool",
             "timeout": 10
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./scripts/hook.mjs post-tool",
+            "command": "node ./scripts/harnessim.mjs hook post-tool",
             "timeout": 20
           }
         ]
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./scripts/hook.mjs post-tool",
+            "command": "node ./scripts/harnessim.mjs hook post-tool",
             "timeout": 5
           }
         ]
