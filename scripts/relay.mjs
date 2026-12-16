@@ -691,7 +691,7 @@ async function withDeadline(ms, fallback, run) {
     clearTimeout(timer);
   }
 }
-var VERSION = "0.17.5", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
+var VERSION = "0.17.6", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
 var init_runtime = __esm(() => {
   init_api();
   init_config();
@@ -829,7 +829,7 @@ function sendCommand(env, id, text) {
   const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agy";
   return { bin, args: ["agentapi", "send-message", id, line] };
 }
-var VERSION2 = "0.4.7", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
+var VERSION2 = "0.4.8", CONVERSATION_ID, POINTER_DIR = "data-dir", SEND_TEXT_MAX = 500;
 var init_runtime2 = __esm(() => {
   init_session();
   init_format();
@@ -2660,6 +2660,7 @@ function identityFromSetIdentity(toolInput, toolResponse) {
 }
 
 var NOT_WATCHING = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
+var RESUME_WAKE = "HarnessIM: this session was resumed, so its wake starts after the operator's first message.";
 var RECONNECT_FIRST = "reconnect the HarnessIM MCP server first if HarnessIM tools are missing";
 var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + `resume live notifications (${RECONNECT_FIRST}).`;
 var WAKE_ONLY = "This plugin tells the session when something is waiting for its " + "identity: call check_notifications then, not after every task.";
@@ -3032,6 +3033,10 @@ function claimToolsUpdate(dataDir, sessionId, line, now = new Date) {
 }
 
 init_format();
+
+init_session();
+init_store();
+var TYPED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 init_config();
 var PLUGIN_MCP_URL = `${DEFAULT_BASE_URL}/mcp`;
