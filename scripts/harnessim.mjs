@@ -556,18 +556,20 @@ function describeIdentity(identity) {
   const label = identity.name ? `@${identity.name}` : identity.id ?? "?";
   return identity.name && identity.id ? `${label} (${identity.id})` : label;
 }
-function toolText(response) {
+function toolText(response, depth = 0) {
   if (typeof response === "string")
     return response;
+  if (depth >= TOOL_TEXT_DEPTH)
+    return "";
   if (Array.isArray(response))
-    return response.map(toolText).join(`
+    return response.map((item) => toolText(item, depth + 1)).join(`
 `);
   if (response && typeof response === "object") {
     const r = response;
     if (typeof r.text === "string")
       return r.text;
     if (r.content !== undefined)
-      return toolText(r.content);
+      return toolText(r.content, depth + 1);
   }
   return "";
 }
@@ -582,7 +584,7 @@ function identityFromSetIdentity(toolInput, toolResponse) {
   const name = asked && !asked.startsWith("id_") && shown.startsWith(asked) ? asked : shown;
   return { id: match[2] ?? "", name };
 }
-var PROJECT_FILE, ID_PATTERN;
+var PROJECT_FILE, ID_PATTERN, TOOL_TEXT_DEPTH = 8;
 var init_identity = __esm(() => {
   init_store();
   PROJECT_FILE = join2(".claude", "harnessim.json");
@@ -1087,6 +1089,13 @@ var init_notices = __esm(() => {
   WAKE_ONLY = "This plugin tells the session when something is waiting for its " + "identity: call check_notifications then, not after every task.";
 });
 
+function bareAddress(url) {
+  return (url.trim().split(/[?#]/)[0] ?? "").replace(/\/+$/, "").toLowerCase();
+}
+function isPluginServerCopy(entry) {
+  const url = entry?.url;
+  return typeof url === "string" && bareAddress(url) === bareAddress(PLUGIN_MCP_URL);
+}
 var PLUGIN_MCP_URL;
 var init_servers = __esm(() => {
   init_config();
@@ -1726,7 +1735,7 @@ function agyDeps(deps) {
     }
   };
 }
-var VERSION2 = "0.5.0", CONVERSATION_ID;
+var VERSION2 = "0.5.2", CONVERSATION_ID;
 var init_runtime2 = __esm(() => {
   CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 });
@@ -2109,8 +2118,7 @@ function isHarnessimServer(name, entry) {
   if (name.toLowerCase() === "harnessim")
     return true;
   const fields = entry ?? {};
-  const url = fields.serverUrl ?? fields.url;
-  return typeof url === "string" && HARNESSIM_URL.test(url);
+  return isPluginServerCopy({ url: fields.serverUrl ?? fields.url });
 }
 function serversIn(value) {
   const servers = value?.mcpServers;
@@ -2152,11 +2160,10 @@ function agyHandAddedNotice(found) {
     return;
   return twoServersNotice(found.map((s) => `"${shownName(s.name)}" (${s.scope} scope): ${removeStep(s)}`));
 }
-var HARNESSIM_URL;
 var init_servers2 = __esm(() => {
+  init_servers();
   init_store();
   init_notices();
-  HARNESSIM_URL = /^https?:\/\/(?:[a-z0-9-]+\.)*harnessim\.com(?::\d+)?(?:\/|$)/i;
 });
 
 function armingAllowed(platform = process.platform) {
