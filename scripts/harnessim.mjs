@@ -1735,7 +1735,7 @@ function agyDeps(deps) {
     }
   };
 }
-var VERSION2 = "0.5.2", CONVERSATION_ID;
+var VERSION2 = "0.5.3", CONVERSATION_ID;
 var init_runtime2 = __esm(() => {
   CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 });
@@ -2045,10 +2045,10 @@ function ownToolName(input) {
 var OWN_SERVER, OWN_EAGER, OWN_PLUGIN_SERVER, OWN_PLUGIN_EAGER, TOOL_NAME;
 var init_input = __esm(() => {
   init_runtime2();
-  OWN_SERVER = /^harnessim(?:[_-]harnessim)?$/i;
-  OWN_EAGER = /^mcp_harnessim(?:[_-]harnessim)?_/i;
-  OWN_PLUGIN_SERVER = /^harnessim[_-]harnessim$/;
-  OWN_PLUGIN_EAGER = /^mcp_harnessim[_-]harnessim_([a-z][a-z0-9_]*)$/;
+  OWN_SERVER = /^(?:harnessim(?:[_-](?:harnessim|im))?|im)$/i;
+  OWN_EAGER = /^mcp_(?:harnessim(?:[_-](?:harnessim|im))?|im)_/i;
+  OWN_PLUGIN_SERVER = /^harnessim[_-]im$/;
+  OWN_PLUGIN_EAGER = /^mcp_harnessim[_-]im_([a-z][a-z0-9_]*)$/;
   TOOL_NAME = /^[a-z][a-z0-9_]*$/i;
 });
 
@@ -2115,7 +2115,7 @@ var init_permission = __esm(() => {
 
 import { dirname as dirname2, join as join8, resolve } from "node:path";
 function isHarnessimServer(name, entry) {
-  if (name.toLowerCase() === "harnessim")
+  if (["harnessim", "im"].includes(name.toLowerCase()))
     return true;
   const fields = entry ?? {};
   return isPluginServerCopy({ url: fields.serverUrl ?? fields.url });
