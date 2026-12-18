@@ -341,7 +341,7 @@ async function withDeadline(ms, fallback, run) {
     clearTimeout(timer);
   }
 }
-var VERSION = "0.21.0", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
+var VERSION = "0.22.0", PLUGIN_HEADER = "X-HarnessIM-Plugin", PRUNE_AFTER_MS;
 var init_runtime = __esm(() => {
   init_api();
   init_config();
@@ -1735,7 +1735,7 @@ function agyDeps(deps) {
     }
   };
 }
-var VERSION2 = "0.6.0", CONVERSATION_ID;
+var VERSION2 = "0.7.0", CONVERSATION_ID;
 var init_runtime2 = __esm(() => {
   CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 });

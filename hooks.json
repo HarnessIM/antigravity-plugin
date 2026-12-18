@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "harnessim hook --from-plugin antigravity session-start",
+        "command": "harnessim hook antigravity session-start",
         "timeout": 8
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "harnessim hook --from-plugin antigravity pre-invocation",
+        "command": "harnessim hook antigravity pre-invocation",
         "timeout": 8
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "harnessim hook --from-plugin antigravity pre-tool",
+            "command": "harnessim hook antigravity pre-tool",
             "timeout": 10
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "harnessim hook --from-plugin antigravity pre-tool",
+            "command": "harnessim hook antigravity pre-tool",
             "timeout": 10
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "harnessim hook --from-plugin antigravity pre-tool",
+            "command": "harnessim hook antigravity pre-tool",
             "timeout": 10
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "harnessim hook --from-plugin antigravity post-tool",
+            "command": "harnessim hook antigravity post-tool",
             "timeout": 20
           }
         ]
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "harnessim hook --from-plugin antigravity post-tool",
+            "command": "harnessim hook antigravity post-tool",
             "timeout": 5
           }
         ]
